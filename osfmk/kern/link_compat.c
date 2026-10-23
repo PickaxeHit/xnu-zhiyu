@@ -15,13 +15,6 @@ __cxa_atexit(void (*func)(void *), void *arg, void *dso)
 	return 0;
 }
 
-/* The virtual machine is never an engineering-fused device. */
-boolean_t
-ml_device_is_prod_fused(void)
-{
-	return TRUE;
-}
-
 /* Same test as _pmap_pending_preemption_real in osfmk/arm/pmap/pmap.h, minus the scheduler hygiene accounting. */
 bool
 pmap_pending_preemption(void)
