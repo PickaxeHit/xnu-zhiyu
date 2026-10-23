@@ -2810,7 +2810,9 @@ pmap_init(
 	 *	(can be overruled by permanent transltion
 	 *	table entries at page zero - see arm_vm_init).
 	 */
+	kprintf("port: pmap_init vm_protect\n");
 	vm_protect(kernel_map, 0, PAGE_SIZE, TRUE, VM_PROT_NONE);
+	kprintf("port: pmap_init vm_protect done\n");
 
 	pmap_initialized = TRUE;
 
@@ -2820,7 +2822,7 @@ pmap_init(
 	 */
 	pmap_zone = zone_create_ext("pmap", sizeof(struct pmap),
 	    ZC_ZFREE_CLEARMEM, ZONE_ID_PMAP, NULL);
-
+	kprintf("port: pmap_zone done\n");
 
 	/*
 	 *	Initialize the pmap object (for tracking the vm_page_t

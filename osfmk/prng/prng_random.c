@@ -26,6 +26,7 @@
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 
+extern volatile unsigned long long port_crumb; /* port bring-up breadcrumb (link_compat.c) */
 #include <kern/locks.h>
 #include <kern/cpu_number.h>
 #include <libkern/section_keywords.h>
@@ -205,10 +206,13 @@ early_random_init(void)
 	int rc;
 	const char ps[] = "xnu early random";
 
+	port_crumb = 60;
 	bootseed_init();
+	port_crumb = 61;
 
 	/* Init DRBG for NIST HMAC */
 	ccdrbg_factory_nisthmac(&erandom.drbg_info, &erandom.drbg_custom);
+	port_crumb = 62;
 	assert3u(erandom.drbg_info.size, <=, sizeof(erandom.drbg_state));
 
 	/*
@@ -218,6 +222,7 @@ early_random_init(void)
 	assert3u(sizeof(earlyseed), >, sizeof(nonce));
 	nonce = ml_get_timebase();
 	rc = ccdrbg_init(&erandom.drbg_info, (struct ccdrbg_state *)erandom.drbg_state, sizeof(earlyseed), earlyseed, sizeof(nonce), &nonce, sizeof(ps) - 1, ps);
+	port_crumb = 63;
 	if (rc != CCDRBG_STATUS_OK) {
 		panic("ccdrbg_init() returned %d", rc);
 	}

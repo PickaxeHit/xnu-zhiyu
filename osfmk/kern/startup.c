@@ -224,8 +224,7 @@ static inline void
 kernel_bootstrap_log(const char *message)
 {
 	boot_progress_stage(message);
-	if ((startup_debug & STARTUP_DEBUG_VERBOSE) &&
-	    startup_phase >= STARTUP_SUB_KPRINTF) {
+	if (startup_phase >= STARTUP_SUB_KPRINTF) { /* port bring-up: always log, there is no serial console to turn on */
 		kprintf("kernel_bootstrap: %s\n", message);
 	}
 	kernel_debug_string_early(message);
@@ -235,8 +234,7 @@ static inline void
 kernel_bootstrap_thread_log(const char *message)
 {
 	boot_progress_stage(message);
-	if ((startup_debug & STARTUP_DEBUG_VERBOSE) &&
-	    startup_phase >= STARTUP_SUB_KPRINTF) {
+	if (startup_phase >= STARTUP_SUB_KPRINTF) { /* port bring-up: always log, there is no serial console to turn on */
 		kprintf("kernel_bootstrap_thread: %s\n", message);
 	}
 	kernel_debug_string_early(message);

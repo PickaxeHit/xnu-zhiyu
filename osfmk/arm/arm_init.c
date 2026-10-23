@@ -30,6 +30,7 @@
  * @OSF_COPYRIGHT@
  */
 
+extern volatile unsigned long long port_crumb; /* port bring-up breadcrumb, read from the host (link_compat.c) */
 #include <debug.h>
 #include <mach_ldebug.h>
 #include <mach_kdp.h>
@@ -582,8 +583,10 @@ arm_init(
 	pmap_first_pnum = (ppnum_t)atop(gDramBase);
 
 	boot_progress_stage("arm_vm_init enter");
+	port_crumb = 1;
 	arm_vm_init(xmaxmem, args);
 	boot_progress_stage("arm_vm_init returned");
+	port_crumb = 2;
 
 	if (debug_boot_arg) {
 		patch_low_glo();
@@ -594,9 +597,11 @@ arm_init(
 #endif
 
 	PE_consistent_debug_inherit();
+	port_crumb = 4;
 
 	/* Setup debugging output. */
 	const unsigned int serial_exists = serial_init();
+	port_crumb = 5;
 	kernel_startup_initialize_upto(STARTUP_SUB_KPRINTF);
 	kprintf("kprintf initialized\n");
 
@@ -639,9 +644,11 @@ arm_init(
 		disableConsoleOutput = FALSE;     /* Allow printfs to happen */
 	}
 	PE_create_console();
+	port_crumb = 6;
 
 	/* setup console output */
 	PE_init_printf(FALSE);
+	port_crumb = 7;
 
 #if __arm64__
 #if DEBUG
@@ -650,8 +657,10 @@ arm_init(
 #endif
 
 	cpu_machine_idle_init(TRUE);
+	port_crumb = 8;
 
 	PE_init_platform(TRUE, &BootCpuData);
+	port_crumb = 9;
 
 	/* Initialize the debug infrastructure system-wide and on the local core. */
 	pe_arm_debug_init_early(&BootCpuData);
@@ -663,6 +672,7 @@ arm_init(
 	}
 
 	ml_map_cpu_pio();
+	port_crumb = 10;
 
 #if APPLE_ARM64_ARCH_FAMILY
 	configure_late_apple_regs(true);
@@ -671,6 +681,7 @@ arm_init(
 #endif
 
 	cpu_timebase_init(TRUE);
+	port_crumb = 11;
 
 #if KPERF
 	/* kptimer_curcpu_up() must be called after cpu_timebase_init */
@@ -678,6 +689,7 @@ arm_init(
 #endif /* KPERF */
 
 	PE_init_cpu();
+	port_crumb = 12;
 #if __arm64__
 	apt_msg_init();
 	apt_msg_init_cpu();
@@ -701,6 +713,7 @@ arm_init(
 	 * against string vulnerabilities
 	 */
 	__stack_chk_guard &= ~(0xFFULL << 8);
+	port_crumb = 13;
 	machine_startup(args);
 }
 

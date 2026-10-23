@@ -26,6 +26,7 @@
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 
+extern volatile unsigned long long port_crumb; /* port bring-up breadcrumb (link_compat.c) */
 #include <mach_kdp.h>
 #include <debug.h>
 
@@ -1823,6 +1824,7 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
 	/*
 	 * Get the virtual and physical kernel-managed memory base from boot_args.
 	 */
+	port_crumb = 30;
 	gVirtBase = args->virtBase;
 	gPhysBase = args->physBase;
 #if KASAN
@@ -1862,8 +1864,10 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
 #endif
 
 	// Slide the physical aperture to a random page-aligned location within the slide range
+	port_crumb = 50;
 	uint64_t physmap_slide = early_random() & ARM64_PHYSMAP_SLIDE_MASK & ~((uint64_t)PAGE_MASK);
 	assert(physmap_slide < ARM64_PHYSMAP_SLIDE_RANGE);
+	port_crumb = 51;
 
 	physmap_base += physmap_slide;
 
@@ -1914,6 +1918,7 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
 
 	boot_tte = (tt_entry_t *)&bootstrap_pagetables;
 	boot_ttep = kvtophys((vm_offset_t)boot_tte);
+	port_crumb = 52;
 
 #if DEVELOPMENT || DEBUG
 	/* Sanity check - assert that BOOTSTRAP_TABLE_SIZE is sufficiently-large to
@@ -1942,11 +1947,13 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
 
 #if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR)
 	arm_replace_identity_map();
+	port_crumb = 31;
 #endif
 
 	/* Initialize invalid tte page */
 	invalid_tte = (tt_entry_t *)alloc_ptpage(TRUE);
 	invalid_ttep = kvtophys((vm_offset_t)invalid_tte);
+	port_crumb = 53;
 	bzero(invalid_tte, ARM_PGBYTES);
 
 	/*
@@ -1972,6 +1979,7 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
 	 *   the so called physical aperture should be statically mapped
 	 */
 	init_ptpages(cpu_tte, gVirtBase, dynamic_memory_begin, TRUE, ARM_TTE_TABLE_AP(ARM_TTE_TABLE_AP_USER_NA));
+	port_crumb = 32;
 
 #if defined(ARM_LARGE_MEMORY)
 	/*
@@ -1980,12 +1988,14 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
 	 *   the rest of the kernel virtual address space
 	 */
 	init_ptpages(cpu_tte, physmap_base, ROUND_L1(physmap_end), TRUE, ARM_DYNAMIC_TABLE_XN | ARM_TTE_TABLE_AP(ARM_TTE_TABLE_AP_USER_NA));
+	port_crumb = 33;
 #endif
 
 
 #if __ARM_KERNEL_PROTECT__
 	/* Expand the page tables to prepare for the EL0 mappings. */
 	arm_vm_expand_kernel_el0_mappings();
+	port_crumb = 34;
 #endif /* __ARM_KERNEL_PROTECT__ */
 
 	/*
@@ -2088,6 +2098,7 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
 	end_kern = round_page(segHIGHESTKC ? segHIGHESTKC : getlastkerneladdr()); /* Force end to next page */
 
 	vm_set_page_size();
+	port_crumb = 35;
 
 	vm_kernel_base = segTEXTB;
 	vm_kernel_top = (vm_offset_t) &last_kernel_symbol;
@@ -2122,6 +2133,7 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
 	vm_prelink_edata = segPRELINKDATAB + segSizePRELINKDATA;
 
 	arm_vm_prot_init(args);
+	port_crumb = 36;
 
 	/*
 	 * Initialize the page tables for the low globals:
@@ -2152,6 +2164,7 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
 	 * With legacy 3 level table systems we never mapped more than a single L1 entry so this may be dead code
 	 */
 	init_ptpages(cpu_tte, dynamic_memory_begin, VM_MAX_KERNEL_ADDRESS, TRUE, ARM_DYNAMIC_TABLE_XN | ARM_TTE_TABLE_AP(ARM_TTE_TABLE_AP_USER_NA));
+	port_crumb = 37;
 #endif
 
 #if KASAN
@@ -2162,7 +2175,9 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
 #endif /* KASAN */
 
 	arm_vm_physmap_init(args);
+	port_crumb = 38;
 	set_mmu_ttb_alternate(cpu_ttep & TTBR_BADDR_MASK);
+	port_crumb = 39;
 
 #if XNU_MONITOR
 	ml_enable_monitor();
@@ -2171,6 +2186,7 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
 	set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
 
 	flush_mmu_tlb();
+	port_crumb = 40;
 	kva_active = TRUE;
 	// global table pointers may need to be different due to physical aperture remapping
 	cpu_tte = (tt_entry_t*)(phystokv(cpu_ttep));
@@ -2268,6 +2284,7 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
 #endif
 #endif
 	pmap_bootstrap(dynamic_memory_begin);
+	port_crumb = 41;
 
 	disable_preemption();
 
@@ -2390,10 +2407,12 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
 
 #if XNU_MONITOR
 	pmap_static_allocations_done();
+	port_crumb = 42;
 #endif
 	first_avail = avail_start;
 	patch_low_glo_static_region(args->topOfKernelData, avail_start - args->topOfKernelData);
 	enable_preemption();
+	port_crumb = 43;
 }
 
 /*

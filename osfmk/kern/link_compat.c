@@ -32,3 +32,6 @@ pid_hibernate(void *p, void *args, int *ret)
 	return 45;
 }
 #endif
+
+/* Bring-up breadcrumb: the last boot step reached, read from the host with rig-dmesg.py --peek port_crumb. */
+volatile unsigned long long port_crumb;
