@@ -3719,6 +3719,29 @@ quotactl(__unused proc_t p, __unused struct quotactl_args *uap, __unused int32_t
 }
 #endif /* QUOTA */
 
+extern mount_t virt_union_top(mount_t mp);
+
+/*
+ * CoreServices' FSNodeServer_PreWarmVolumeCache registers statfs64("/System/Volumes/Preboot/") as a second volume and aborts when its
+ * device id equals the boot volume's. Here Preboot is an empty directory of the root volume, not a mount: statfs64 reports it missing
+ * (boot-arg union-hide-lower=1), which that code skips.
+ */
+static bool
+virt_preboot_hidden(vnode_t vp)
+{
+	uint32_t enabled = 0;
+	char path[128];
+	int length = sizeof(path);
+
+	if (!PE_parse_boot_argn("union-hide-lower", &enabled, sizeof(enabled)) || !enabled) {
+		return false;
+	}
+	if (vn_getpath(vp, path, &length) != 0) {
+		return false;
+	}
+	return strncmp(path, "/System/Volumes/Preboot", 23) == 0 && (path[23] == '\0' || path[23] == '/');
+}
+
 static int
 statfs_internal(proc_t p, struct mount *mp, user_addr_t bufp)
 {
@@ -3765,7 +3788,7 @@ statfs(proc_t p, struct statfs_args *uap, __unused int32_t *retval)
 		return error;
 	}
 	vp = nd.ni_vp;
-	mp = vp->v_mount;
+	mp = virt_union_top(vp->v_mount);
 	nameidone(&nd);
 
 	error = statfs_internal(p, mp, uap->buf);
@@ -3794,7 +3817,7 @@ fstatfs(proc_t p, struct fstatfs_args *uap, __unused int32_t *retval)
 
 	AUDIT_ARG(vnpath_withref, vp, ARG_VNODE1);
 
-	mp = vp->v_mount;
+	mp = virt_union_top(vp->v_mount);
 	if (!mp) {
 		error = EBADF;
 		goto out_vnode;
@@ -3836,6 +3859,13 @@ vfs_get_statfs64(struct mount *mp, struct statfs64 *sfs)
 	vfs_getfstypename(mp, sfs->f_fstypename, MFSTYPENAMELEN);
 	strlcpy(&sfs->f_mntonname[0], &vsfs->f_mntonname[0], MAXPATHLEN);
 	strlcpy(&sfs->f_mntfromname[0], &vsfs->f_mntfromname[0], MAXPATHLEN);
+
+	/* Bring-up diagnostic (boot-arg mount-log=1): the fsid a process sees; see virt-mount-log.patch. */
+	uint32_t virt_mount_log = 0;
+	if (PE_parse_boot_argn("mount-log", &virt_mount_log, sizeof(virt_mount_log)) && virt_mount_log) {
+		printf("mount-log: statfs64 pid %d %s: %s fsid %#x %#x flags %#x ext %#x subtype %u\n", proc_selfpid(), proc_best_name(current_proc()),
+		    vsfs->f_mntonname, vsfs->f_fsid.val[0], vsfs->f_fsid.val[1], sfs->f_flags, sfs->f_flags_ext, sfs->f_fssubtype);
+	}
 }
 
 /*
@@ -3866,8 +3896,13 @@ statfs64(__unused struct proc *p, struct statfs64_args *uap, __unused int32_t *r
 		goto out;
 	}
 	vp = ndp->ni_vp;
-	mp = vp->v_mount;
+	mp = virt_union_top(vp->v_mount);
 	nameidone(ndp);
+	if (virt_preboot_hidden(vp)) {
+		vnode_put(vp);
+		error = ENOENT;
+		goto out;
+	}
 
 #if CONFIG_MACF
 	error = mac_mount_check_stat(ctxp, mp);
@@ -3924,7 +3959,7 @@ fstatfs64(__unused struct proc *p, struct fstatfs64_args *uap, __unused int32_t 
 
 	AUDIT_ARG(vnpath_withref, vp, ARG_VNODE1);
 
-	mp = vp->v_mount;
+	mp = virt_union_top(vp->v_mount);
 	if (!mp) {
 		error = EBADF;
 		goto out;
@@ -3966,6 +4001,29 @@ struct getfsstat_struct {
 };
 
 
+/*
+ * Bring-up (boot-arg union-hide-lower=1): the owner chain union-mounts the SystemOS volume over the OS volume at "/", so getfsstat
+ * lists two mounts on "/". CoreServices' FileIDTree identifies a volume by the device id of its mount point, which is the upper
+ * mount's for both, and aborts ("volume for device id already exists"). The mount whose root vnode another mount covers is left out
+ * of getfsstat, the way a single volume at "/" looks on a real system.
+ */
+static bool
+virt_union_lower_hidden(mount_t mp, vfs_context_t ctx)
+{
+	uint32_t enabled = 0;
+	vnode_t rvp = NULLVP;
+	bool hidden = false;
+
+	if (!PE_parse_boot_argn("union-hide-lower", &enabled, sizeof(enabled)) || !enabled) {
+		return false;
+	}
+	if (VFS_ROOT(mp, &rvp, ctx) == 0) {
+		hidden = rvp->v_mountedhere != NULL;
+		vnode_put(rvp);
+	}
+	return hidden;
+}
+
 static int
 getfsstat_callback(mount_t mp, void * arg)
 {
@@ -3974,6 +4032,9 @@ getfsstat_callback(mount_t mp, void * arg)
 	int error, my_size;
 	vfs_context_t ctx = vfs_context_current();
 
+	if (virt_union_lower_hidden(mp, ctx)) {
+		return VFS_RETURNED;
+	}
 	if (fstp->sfsp && fstp->count < fstp->maxcount) {
 #if CONFIG_MACF
 		error = mac_mount_check_stat(ctx, mp);
@@ -4157,6 +4218,9 @@ getfsstat64_callback(mount_t mp, void * arg)
 	struct statfs64 sfs;
 	int error;
 
+	if (virt_union_lower_hidden(mp, vfs_context_current())) {
+		return VFS_RETURNED;
+	}
 	if (fstp->sfsp && fstp->count < fstp->maxcount) {
 #if CONFIG_MACF
 		error = mac_mount_check_stat(vfs_context_current(), mp);
@@ -6216,6 +6280,34 @@ linkat(__unused proc_t p, struct linkat_args *uap, __unused int32_t *retval)
 }
 
 /*
+ * Bring-up diagnostic (boot-arg symlink-log=1): which step of symlink(2) fails, e.g. tzinit's ENOENT creating
+ * /var/db/timezone/zoneinfo.
+ */
+static void
+virt_symlink_probe(vfs_context_t ctx)
+{
+	static const char *const paths[] = {
+		"/var", "/private", "/private/var", "/private/var/db", "/private/var/db/timezone", "/var/db", "/var/db/timezone",
+		"/etc", "/usr/share/zoneinfo.default"
+	};
+	for (unsigned i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+		vnode_t probe_vp = NULLVP;
+		int probe_error = vnode_lookup(paths[i], 0, &probe_vp, ctx);
+		printf("symlink-probe: %s -> %d\n", paths[i], probe_error);
+		if (probe_error == 0) {
+			vnode_put(probe_vp);
+		}
+	}
+}
+
+#define VIRT_SYMLINK_LOG(stage) do { \
+	uint32_t virt_symlink_log = 0; \
+	if (error != 0 && PE_parse_boot_argn("symlink-log", &virt_symlink_log, sizeof(virt_symlink_log)) && virt_symlink_log) { \
+	        printf("symlink-log: pid %d stage %d error %d\n", proc_selfpid(), (stage), error); \
+	} \
+} while (0)
+
+/*
  * Make a symbolic link.
  *
  * We could add support for ACLs here too...
@@ -6250,6 +6342,10 @@ symlinkat_internal(vfs_context_t ctx, user_addr_t path_data, int fd,
 
 	error = nameiat(&nd, fd);
 	if (error) {
+		VIRT_SYMLINK_LOG(1);
+		if (error == ENOENT) {
+			virt_symlink_probe(ctx);
+		}
 		goto out;
 	}
 	dvp = nd.ni_dvp;
@@ -6265,6 +6361,7 @@ symlinkat_internal(vfs_context_t ctx, user_addr_t path_data, int fd,
 	    dvp, &nd.ni_cnd, &va);
 #endif
 	if (error != 0) {
+		VIRT_SYMLINK_LOG(2);
 		goto skipit;
 	}
 
@@ -6276,10 +6373,12 @@ symlinkat_internal(vfs_context_t ctx, user_addr_t path_data, int fd,
 	/* authorize */
 	if (error == 0) {
 		error = vnode_authorize(dvp, NULL, KAUTH_VNODE_ADD_FILE, ctx);
+		VIRT_SYMLINK_LOG(3);
 	}
 	/* get default ownership, etc. */
 	if (error == 0) {
 		error = vnode_authattr_new(dvp, &va, 0, ctx);
+		VIRT_SYMLINK_LOG(4);
 	}
 
 #if CONFIG_FILE_LEASES
@@ -6288,16 +6387,19 @@ symlinkat_internal(vfs_context_t ctx, user_addr_t path_data, int fd,
 
 	if (error == 0) {
 		error = VNOP_SYMLINK(dvp, &vp, &nd.ni_cnd, &va, path, ctx);
+		VIRT_SYMLINK_LOG(5);
 	}
 
 	/* do fallback attribute handling */
 	if (error == 0 && vp) {
 		error = vnode_setattr_fallback(vp, &va, ctx);
+		VIRT_SYMLINK_LOG(6);
 	}
 
 #if CONFIG_MACF
 	if (error == 0 && vp) {
 		error = vnode_label(vnode_mount(vp), dvp, vp, &nd.ni_cnd, VNODE_LABEL_CREATE, ctx);
+		VIRT_SYMLINK_LOG(7);
 	}
 #endif
 

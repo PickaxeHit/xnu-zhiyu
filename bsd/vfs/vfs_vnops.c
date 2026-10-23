@@ -1512,6 +1512,8 @@ error_out:
 	return error;
 }
 
+extern mount_t virt_union_top(mount_t mp);
+
 /*
  * File table vnode stat routine.
  *
@@ -1586,10 +1588,10 @@ vn_stat_noauth(struct vnode *vp, void *sbptr, kauth_filesec_t *xsec, int isstat6
 	 * Copy from vattr table
 	 */
 	if (isstat64 != 0) {
-		sb64->st_dev = va.va_fsid;
+		sb64->st_dev = virt_union_top(vp->v_mount) == vp->v_mount ? va.va_fsid : virt_union_top(vp->v_mount)->mnt_vfsstat.f_fsid.val[0];
 		sb64->st_ino = (ino64_t)va.va_fileid;
 	} else {
-		sb->st_dev = va.va_fsid;
+		sb->st_dev = virt_union_top(vp->v_mount) == vp->v_mount ? va.va_fsid : virt_union_top(vp->v_mount)->mnt_vfsstat.f_fsid.val[0];
 		sb->st_ino = (ino_t)va.va_fileid;
 	}
 	mode = va.va_mode;

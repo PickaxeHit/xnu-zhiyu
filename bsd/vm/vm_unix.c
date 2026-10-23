@@ -1384,6 +1384,65 @@ static void shared_region_map_and_slide_cleanup(
 	struct _sr_file_mappings *sr_file_mappings,
 	struct vm_shared_region  *shared_region);
 
+#if defined(XNU_OWNER_CACHE_CARRIER) && XNU_OWNER_CACHE_CARRIER && !CONFIG_CSR
+#if !DEVELOPMENT && !DEBUG
+#error The independent owner cache carrier is a development instrument
+#endif
+extern int native_verified_block_root_authorized(dev_t);
+extern int native_verified_block_volume_device(const char *, dev_t *, char *, size_t);
+unsigned long native_owner_cache_carrier_accepts = 0;
+unsigned long native_owner_cache_carrier_rejects = 0;
+volatile dev_t native_owner_cache_carrier_root_device = NODEV;
+volatile dev_t native_owner_cache_carrier_file_device = NODEV;
+
+static boolean_t
+native_owner_shared_cache_carrier(vnode_t process_root, vnode_t file)
+{
+	const char *root_uuid = "C73696D4-CAC4-40A0-90CB-7D0463E4E3E6";
+#if defined(XNU_OWNER_CACHE_CARRIER_WRONG_UUID) && XNU_OWNER_CACHE_CARRIER_WRONG_UUID
+	const char *cache_uuid = "9846FE78-2910-4297-AF97-D59BB6F8FC16";
+#else
+	const char *cache_uuid = "8846FE78-2910-4297-AF97-D59BB6F8FC16";
+#endif
+	const char *directory = "/private/preboot/System/Library/Caches/com.apple.dyld";
+	vnode_t expected_parent = NULLVP, device_vnode;
+	dev_t root_device = NODEV, cache_device = NODEV, expected = NODEV;
+	char device_path[64];
+	boolean_t authorized = FALSE;
+	if (process_root != rootvnode || !file || vnode_vtype(file) != VREG) goto out;
+	mount_t root_mount = vnode_mount(process_root), cache_mount = vnode_mount(file);
+	if (!root_mount || !cache_mount || root_mount == cache_mount ||
+	    !(vfs_flags(root_mount) & MNT_RDONLY) || !(vfs_flags(cache_mount) & MNT_RDONLY) ||
+	    strcmp(vfs_statfs(root_mount)->f_fstypename, "apfs") ||
+	    strcmp(vfs_statfs(cache_mount)->f_fstypename, "apfs")) goto out;
+	device_vnode = vfs_devvp(root_mount);
+	if (device_vnode) {
+		root_device = vnode_specrdev(device_vnode);
+		vnode_put(device_vnode);
+	}
+	device_vnode = vfs_devvp(cache_mount);
+	if (device_vnode) {
+		cache_device = vnode_specrdev(device_vnode);
+		vnode_put(device_vnode);
+	}
+	if (root_device == NODEV || cache_device == NODEV ||
+	    !native_verified_block_volume_device(root_uuid, &expected, device_path, sizeof(device_path)) ||
+	    expected != root_device ||
+	    !native_verified_block_volume_device(cache_uuid, &expected, device_path, sizeof(device_path)) ||
+	    expected != cache_device) goto out;
+	if (vnode_lookup(directory, 0, &expected_parent, vfs_context_current())) goto out;
+	authorized = vnode_vtype(expected_parent) == VDIR && vnode_mount(expected_parent) == cache_mount &&
+	    vnode_parent(file) == expected_parent && native_verified_block_root_authorized(root_device);
+out:
+	if (expected_parent) vnode_put(expected_parent);
+	native_owner_cache_carrier_root_device = root_device;
+	native_owner_cache_carrier_file_device = cache_device;
+	if (authorized) os_atomic_inc(&native_owner_cache_carrier_accepts, relaxed);
+	else os_atomic_inc(&native_owner_cache_carrier_rejects, relaxed);
+	return authorized;
+}
+#endif
+
 /*
  * Setup part of _shared_region_map_and_slide().
  * It had to be broken out of _shared_region_map_and_slide() to
@@ -1716,7 +1775,13 @@ after_root_check:
 		 * is either on the root volume or in the preboot cryptex volume.
 		 */
 		assert(rdir_vp != NULL);
+#if defined(XNU_OWNER_CACHE_CARRIER) && XNU_OWNER_CACHE_CARRIER
+		boolean_t owner_carrier = FALSE;
+#endif
 		if (srfmp->vp->v_mount != rdir_vp->v_mount) {
+#if defined(XNU_OWNER_CACHE_CARRIER) && XNU_OWNER_CACHE_CARRIER
+			owner_carrier = native_owner_shared_cache_carrier(rdir_vp, srfmp->vp);
+#endif
 			vnode_t preboot_vp = NULL;
 #if XNU_TARGET_OS_OSX
 #define PREBOOT_CRYPTEX_PATH "/System/Volumes/Preboot/Cryptexes"
@@ -1724,7 +1789,11 @@ after_root_check:
 #define PREBOOT_CRYPTEX_PATH "/private/preboot/Cryptexes"
 #endif
 			error = vnode_lookup(PREBOOT_CRYPTEX_PATH, 0, &preboot_vp, vfs_context_current());
-			if (error || srfmp->vp->v_mount != preboot_vp->v_mount) {
+			if ((error || srfmp->vp->v_mount != preboot_vp->v_mount)
+#if defined(XNU_OWNER_CACHE_CARRIER) && XNU_OWNER_CACHE_CARRIER
+			    && !owner_carrier
+#endif
+			    ) {
 				SHARED_REGION_TRACE_ERROR(
 					("shared_region: %p [%d(%s)] map(%p:'%s'): "
 					"not on process' root volume nor preboot volume\n",
@@ -1743,7 +1812,11 @@ after_root_check:
 		}
 #endif /* CONFIG_CSR */
 
-		if (scdir_enforce) {
+		if (scdir_enforce
+#if defined(XNU_OWNER_CACHE_CARRIER) && XNU_OWNER_CACHE_CARRIER && !CONFIG_CSR
+		    && !owner_carrier
+#endif
+		    ) {
 			char **expected_scdir_path = is_driverkit ? driverkit_scdir_path : scdir_path;
 			struct vnode *scdir_vp = NULL;
 			for (expected_scdir_path = is_driverkit ? driverkit_scdir_path : scdir_path;
@@ -3909,6 +3982,16 @@ vm_map_malloc_ranges SYSCTL_HANDLER_ARGS
 	int len;
 	mach_vm_offset_t right_hole_max;
 
+	/*
+	 * Bring-up (boot-arg malloc-ranges-off=1): macOS 27's libmalloc places its pointer ranges in the "voids" this sysctl reports
+	 * and aborts when the mach_vm_map reservation fails; the 4 KiB iOS-style user address space (63 GiB) cannot hold them.
+	 * ENOENT makes libmalloc run without VM user ranges.
+	 */
+	uint32_t virt_ranges_off = 0;
+	extern boolean_t PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_len);
+	if (PE_parse_boot_argn("malloc-ranges-off", &virt_ranges_off, sizeof(virt_ranges_off)) && virt_ranges_off) {
+		return ENOENT;
+	}
 	if (vm_map_get_user_range(map, UMEM_RANGE_ID_DEFAULT, &r1)) {
 		return ENOENT;
 	}

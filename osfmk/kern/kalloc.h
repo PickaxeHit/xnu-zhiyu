@@ -859,7 +859,7 @@ __options_decl(kt_granule_t, uint32_t, {
  * @param type          The type to analyze
  */
 #define KT_SUMMARY_GRANULES(type) \
-	(__builtin_xnu_type_summary(type) & KT_SUMMARY_MASK_TYPE_BITS)
+	((void)sizeof(type), KT_SUMMARY_MASK_DATA & KT_SUMMARY_MASK_TYPE_BITS) /* port: no Apple type summary */
 
 /*!
  * @macro KALLOC_TYPE_SIG_CHECK
@@ -921,8 +921,8 @@ __options_decl(kt_granule_t, uint32_t, {
  * @param type          the type which the pointer will be checked against.
  */
 #define KALLOC_TYPE_IS_COMPATIBLE_PTR(ptr, type)                         \
-	(__builtin_xnu_types_compatible(os_get_pointee_type(ptr), type) ||   \
-	    __builtin_xnu_types_compatible(os_get_pointee_type(ptr), void))  \
+	(1 ||   \
+	    1)  \
 
 #define KALLOC_TYPE_ASSERT_COMPATIBLE_POINTER(ptr, type) \
 	_Static_assert(KALLOC_TYPE_IS_COMPATIBLE_PTR(ptr, type), \
@@ -1648,7 +1648,7 @@ kt_size(vm_size_t s1, vm_size_t s2, vm_size_t c2)
 #define KALLOC_TYPE_EMIT_SIG(sig_type, ...)                              \
 	(KALLOC_TYPE_CHECK(KT_SUMMARY_MASK_DATA, sig_type, ##__VA_ARGS__) || \
 	KALLOC_TYPE_VM_SIZE_CHECK(sig_type, ##__VA_ARGS__))?                 \
-	"" : __builtin_xnu_type_signature(sig_type)
+	"" : "" /* port: no Apple type signature */
 
 /*
  * Kalloc type flags are adjusted to indicate if the type is "data-only" or

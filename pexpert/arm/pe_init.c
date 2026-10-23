@@ -565,13 +565,19 @@ PE_create_console(void)
 	 */
 	check_for_panic_log();
 
-	/* The ARM graphics path otherwise ignores -v and hides the kernel log. */
+	/* The ARM graphics path otherwise ignores -v and hides the kernel log; vc-text=1 draws text on the boot framebuffer and mirrors the serial console. */
 	int verbose = 0;
+	uint32_t vc_text = 0;
 	PE_parse_boot_argn("-v", &verbose, sizeof(verbose));
-	if (PE_state.video.v_display && !verbose) {
+	PE_parse_boot_argn("vc-text", &vc_text, sizeof(vc_text));
+	if (PE_state.video.v_display && !verbose && !vc_text) {
 		PE_initialize_console(&PE_state.video, kPEGraphicsMode);
 	} else {
 		PE_initialize_console(&PE_state.video, kPETextMode);
+		if (vc_text) {
+			extern bool console_mirror;
+			console_mirror = true;
+		}
 	}
 }
 

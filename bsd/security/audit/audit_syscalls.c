@@ -1284,7 +1284,8 @@ setauid(proc_t p, struct setauid_args *uap, int32_t *retval)
 {
 #pragma unused(p, uap, retval)
 
-	return ENOSYS;
+	/* no audit sessions here: macOS launchd asserts that setting its session succeeds */
+	return 0;
 }
 
 int
@@ -1300,7 +1301,8 @@ setaudit_addr(proc_t p, struct setaudit_addr_args *uap, int32_t *retval)
 {
 #pragma unused(p, uap, retval)
 
-	return ENOSYS;
+	/* no audit sessions here: macOS launchd asserts that setting its session succeeds */
+	return 0;
 }
 
 int

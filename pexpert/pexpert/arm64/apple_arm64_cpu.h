@@ -34,6 +34,7 @@
 #if !defined(__ASSEMBLER__)
 
 #include <stdbool.h>
+#include <pexpert/arm64/apple_arm64_regs.h>
 #include <sys/cdefs.h>
 
 /**

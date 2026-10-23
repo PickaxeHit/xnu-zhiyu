@@ -11,6 +11,7 @@ include $(MakeInc_def)
 # architecture(s) that it's mocking out).
 PRIVATE_DATAFILES = \
 	AIC.h \
+	BCM2837.h \
 	apple_arm64_common.h \
 	apple_arm64_cpu.h \
 	apple_arm64_regs.h \
@@ -22,6 +23,7 @@ PRIVATE_DATAFILES = \
 
 PRIVATE_KERNELFILES = \
 	AIC.h \
+	BCM2837.h \
 	apple_arm64_common.h \
 	apple_arm64_cpu.h \
 	apple_arm64_regs.h \

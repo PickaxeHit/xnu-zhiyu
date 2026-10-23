@@ -1,3 +1,7 @@
+ifeq ($(GUNYAH_LINUX),1)
+include $(GUNYAH_LINUX_MAKEFILE)
+endif
+
 # -*- mode: makefile;-*-
 #
 # Copyright (C) 1999-2020 Apple Inc. All rights reserved.

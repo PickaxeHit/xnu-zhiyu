@@ -261,12 +261,32 @@ enum mac_iterate_types {
  * request.  Note that it returns its value via 'error' in the scope
  * of the caller.
  */
+/*
+ * Bring-up: the Sandbox policy of the iPadOS kext set has no profiles for macOS binaries (boot-arg mac-sandbox-permissive=1),
+ * and AMFI's launch constraints name macOS launch categories (mac-amfi-launch-permissive=1). The matching policy's denials are
+ * dropped; every other policy is untouched.
+ */
+extern bool virt_mac_sandbox_permissive;
+extern bool virt_mac_amfi_launch_permissive;
+extern int virt_mac_filter_slow(struct mac_policy_conf *mpc, int error);
+extern bool virt_mac_sandbox_skip_exec;
+/* boot-arg mac-sandbox-skip-exec=1: the iPadOS Sandbox kext kills macOS daemons in its exec hook (container upcall); leave it out of exec. */
+extern bool virt_mac_skip_exec_hook(struct mac_policy_conf *mpc);
+static inline int
+virt_mac_filter(struct mac_policy_conf *mpc, int error)
+{
+	if (__improbable(error != 0 && virt_mac_sandbox_permissive)) {
+		return virt_mac_filter_slow(mpc, error);
+	}
+	return error;
+}
+
 #define MAC_CHECK(check, args...) do {                                   \
     error = 0;                                                           \
     MAC_POLICY_ITERATE({                                                 \
 	    if (mpc->mpc_ops->mpo_ ## check != NULL) {                   \
 	            MAC_CHECK_CALL(check, mpc);                          \
-	            int __step_err = mpc->mpc_ops->mpo_ ## check (args); \
+	            int __step_err = virt_mac_filter(mpc, mpc->mpc_ops->mpo_ ## check (args)); \
 	            MAC_CHECK_RSLT(check, mpc);                          \
 	            error = mac_error_select(__step_err, error);         \
 	    }                                                            \

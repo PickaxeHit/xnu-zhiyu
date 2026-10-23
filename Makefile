@@ -1,3 +1,7 @@
+ifeq ($(GUNYAH_LINUX),1)
+include $(GUNYAH_LINUX_MAKEFILE)
+endif
+
 #
 # Copyright (C) 1999-2020 Apple Inc. All rights reserved.
 #
@@ -143,8 +147,12 @@ installsrc:
 
 else ifneq ($(findstring xnu_tests,$(RC_ProjectName)),)
 
+ifneq ($(GUNYAH_LINUX),1)
 export SYSCTL_HW_PHYSICALCPU := $(shell /usr/sbin/sysctl -n hw.physicalcpu)
+endif
+ifneq ($(GUNYAH_LINUX),1)
 export SYSCTL_HW_LOGICALCPU  := $(shell /usr/sbin/sysctl -n hw.logicalcpu)
+endif
 MAKEJOBS := --jobs=$(shell expr $(SYSCTL_HW_LOGICALCPU) + 1)
 
 default: install
@@ -160,8 +168,12 @@ installsrc:
 
 else ifeq ($(RC_ProjectName),xnu_tests_driverkit)
 
+ifneq ($(GUNYAH_LINUX),1)
 export SYSCTL_HW_PHYSICALCPU := $(shell /usr/sbin/sysctl -n hw.physicalcpu)
+endif
+ifneq ($(GUNYAH_LINUX),1)
 export SYSCTL_HW_LOGICALCPU  := $(shell /usr/sbin/sysctl -n hw.logicalcpu)
+endif
 MAKEJOBS := --jobs=$(shell expr $(SYSCTL_HW_LOGICALCPU) + 1)
 
 default: install
@@ -193,8 +205,12 @@ endif
 # CPUs. If the system does not support SMT, use N+1.
 # If MAKEJOBS or -jN is passed on the make line, that takes precedence.
 #
+ifneq ($(GUNYAH_LINUX),1)
 export SYSCTL_HW_PHYSICALCPU := $(shell /usr/sbin/sysctl -n hw.physicalcpu)
+endif
+ifneq ($(GUNYAH_LINUX),1)
 export SYSCTL_HW_LOGICALCPU  := $(shell /usr/sbin/sysctl -n hw.logicalcpu)
+endif
 MAKEJOBS := --jobs=$(shell expr $(SYSCTL_HW_LOGICALCPU) + 1)
 
 TOP_TARGETS = \

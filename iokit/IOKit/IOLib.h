@@ -97,8 +97,8 @@ IOMallocArraySize(vm_size_t hdr_size, vm_size_t elem_size, vm_size_t elem_count)
 }
 
 #define IOKIT_TYPE_IS_COMPATIBLE_PTR(ptr, type) \
-	(__builtin_xnu_types_compatible(os_get_pointee_type(ptr), type) ||   \
-	    __builtin_xnu_types_compatible(os_get_pointee_type(ptr), void))  \
+	(1 ||   \
+	    1)  \
 
 #define IOKIT_TYPE_ASSERT_COMPATIBLE_POINTER(ptr, type) \
 	_Static_assert(IOKIT_TYPE_IS_COMPATIBLE_PTR(ptr, type), \

@@ -312,6 +312,8 @@
 #define MAX_CPU_CLUSTERS               1
 
 #define NO_XNU_PLATFORM_ERROR_HANDLER  1
+#define CORE_NCTRS                     8 /* Placeholder; KPC is not enabled for this target */
+#define CPMU_PMC_COUNT                 10
 #endif  /* ARM64_BOARD_CONFIG_BCM2837 */
 
 #ifdef ARM64_BOARD_CONFIG_VMAPPLE

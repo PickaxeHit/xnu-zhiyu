@@ -186,6 +186,7 @@ osfmk/kern/sfi.c			standard
 osfmk/kern/smr.c		standard
 osfmk/kern/stack.c			standard
 osfmk/kern/startup.c			standard
+osfmk/kern/link_compat.c		standard
 osfmk/kern/static_if_common.c	standard
 osfmk/kern/sync_sema.c		standard
 osfmk/kern/syscall_subr.c		standard

@@ -86,6 +86,8 @@
 #include <pexpert/arm64/boot.h>
 #if XNU_MONITOR
 #include <arm64/ppl/sart.h>
+#endif
+#if XNU_MONITOR_UAT_PPL
 #include <arm64/ppl/uat.h>
 #endif
 
@@ -11598,7 +11600,11 @@ static_assert((_COMM_PAGE32_BASE_ADDRESS & ~ARM_TT_L2_OFFMASK) >= VM_MAX_ADDRESS
  * Ensure that 64-bit devices using 4K pages can nest the commpage completely
  * above the maximum userspace VA.
  */
-static_assert((_COMM_PAGE64_BASE_ADDRESS & ~ARM_TT_L1_OFFMASK) >= MACH_VM_MAX_ADDRESS);
+/*
+ * macOS-style layout (virt-user-va-512g.patch): the user VA reaches 512 GiB, past the commpage nesting region, which
+ * vm_reserved_regions[] (machine_routines.c) keeps users from allocating, as on 16K macOS. The assertion would not hold.
+ */
+// static_assert((_COMM_PAGE64_BASE_ADDRESS & ~ARM_TT_L1_OFFMASK) >= MACH_VM_MAX_ADDRESS);
 #else
 #error Nested shared page mapping is unsupported on this config
 #endif

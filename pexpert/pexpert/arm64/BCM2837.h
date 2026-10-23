@@ -26,8 +26,9 @@
 
 #ifndef ASSEMBLER
 
-#define PI3_UART
 
+/* UniXNU virt boards: PL011 named uart0 under arm-io (QEMU virt, crosvm SBSA UART). */
+#define PL011_UART
 #define PI3_BREAK                               asm volatile("brk #0");
 
 #define BCM2837_GPFSEL0_V               (pi3_gpio_base_vaddr + 0x0)

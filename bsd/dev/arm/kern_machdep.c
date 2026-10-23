@@ -91,6 +91,9 @@ ml_grade_binary(cpu_type_t exectype, cpu_subtype_t execsubtype, cpu_subtype_t ex
 				return 10;
 			case CPU_SUBTYPE_ARM64_ALL:
 				return 9;
+			case CPU_SUBTYPE_ARM64E:
+				/* arm64e runs unauthenticated (osfmk/arm64/sleh.c arm64e-compat) */
+				return 8;
 			}
 			break;
 

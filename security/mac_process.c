@@ -81,6 +81,15 @@
 #include <os/hash.h>
 
 #include <security/mac_internal.h>
+
+static inline int
+virt_mac_launch_filter(struct mac_policy_conf *mpc, int error)
+{
+	if (__improbable(error != 0 && virt_mac_amfi_launch_permissive) && mpc->mpc_name != NULL && strcmp(mpc->mpc_name, "AMFI") == 0) {
+		return 0;
+	}
+	return virt_mac_filter(mpc, error);
+}
 #include <security/mac_mach_internal.h>
 
 #include <bsd/security/audit/audit.h>
@@ -951,8 +960,13 @@ mac_proc_check_launch_constraints(proc_t curp, struct image_params *imgp, os_rea
 		}
 
 		error = mac_error_select(
-			hook(curp, original_parent_id, responsible_pid,
-			spawnattr, spawnattrlen, &lcd, &fatal_failure_desc, &fatal_failure_desc_len), error);
+			virt_mac_launch_filter(mpc, hook(curp, original_parent_id, responsible_pid,
+			spawnattr, spawnattrlen, &lcd, &fatal_failure_desc, &fatal_failure_desc_len)), error);
+		/* mac-amfi-launch-permissive=1: AMFI's fatal verdict on a macOS binary is dropped with its error (else the panic below). */
+		if (virt_mac_amfi_launch_permissive && fatal_failure_desc_len) {
+			fatal_failure_desc_len = 0;
+			fatal_failure_desc = NULL;
+		}
 
 		/*
 		 * Early exit in case of failure in case we have multiple registered callers.

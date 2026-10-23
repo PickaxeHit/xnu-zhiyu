@@ -151,6 +151,9 @@ is_coredump_eligible(proc_t core_proc)
 
 #if CONFIG_COREDUMP
 
+extern void virt_abort_log_user(int pid, const char *name);
+extern char *proc_name_address(void *p);
+
 #define COREDUMP_CUSTOM_LOCATION_ENTITLEMENT "com.apple.private.custom-coredump-location"
 
 typedef struct {
@@ -383,6 +386,10 @@ coredump(proc_t core_proc, uint32_t reserve_mb, int coredump_flags)
 	kauth_cred_t cred = vfs_context_ucred(ctx);
 	int error = 0;
 	struct vnode_attr *vap = NULL;
+
+#if defined(__arm64__)
+	virt_abort_log_user(proc_getpid(core_proc), proc_name_address(core_proc));
+#endif
 	size_t          thread_count, segment_count;
 	size_t          command_size, header_size, tstate_size;
 	size_t          hoffset;

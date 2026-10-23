@@ -237,6 +237,8 @@ attrlist_pack_variable(struct _attrlist_buf *ab, const void *source, ssize_t cou
 	attrlist_pack_variable2(ab, source, count, NULL, 0);
 }
 
+extern mount_t virt_union_top(mount_t mp);
+
 /*
  * Attempt to pack a string. This is a special case of a variable width attribute.
  *
@@ -1769,6 +1771,9 @@ attr_pack_common(vfs_context_t ctx, mount_t mp, vnode_t vp, struct attrlist *alp
 			ATTR_PACK4((*abp),
 			    mp->mnt_vfsstat.f_fsid.val[0]);
 			abp->actual.commonattr |= ATTR_CMN_DEVID;
+		} else if (vp && virt_union_top(vp->v_mount) != vp->v_mount) {
+			ATTR_PACK4((*abp), virt_union_top(vp->v_mount)->mnt_vfsstat.f_fsid.val[0]);
+			abp->actual.commonattr |= ATTR_CMN_DEVID;
 		} else if (VATTR_IS_ACTIVE(vap, va_fsid) && VATTR_IS_SUPPORTED(vap, va_fsid)) {
 			ATTR_PACK4((*abp), vap->va_fsid);
 			abp->actual.commonattr |= ATTR_CMN_DEVID;
@@ -1787,6 +1792,9 @@ attr_pack_common(vfs_context_t ctx, mount_t mp, vnode_t vp, struct attrlist *alp
 		if (mp) { /* caller needs real fsid */
 			ATTR_PACK8((*abp),
 			    mp->mnt_vfsstat.f_fsid);
+			abp->actual.commonattr |= ATTR_CMN_FSID;
+		} else if (vp && virt_union_top(vp->v_mount) != vp->v_mount) {
+			ATTR_PACK8((*abp), virt_union_top(vp->v_mount)->mnt_vfsstat.f_fsid);
 			abp->actual.commonattr |= ATTR_CMN_FSID;
 		} else if (VATTR_IS_SUPPORTED(vap, va_fsid64)) {
 			ATTR_PACK8((*abp), vap->va_fsid64);
@@ -4372,6 +4380,9 @@ getattrlistbulk(proc_t p, struct getattrlistbulk_args *uap, int32_t *retval)
 
 	FV_LOCK(fvdata);
 
+#if CONFIG_UNION_MOUNTS
+unionread:
+#endif
 	/*
 	 * getattrlistbulk(2) maintains its offset in fv_offset. However
 	 * if the offset in the file glob is set (or reset) to 0, the directory
@@ -4463,6 +4474,52 @@ getattrlistbulk(proc_t p, struct getattrlistbulk_args *uap, int32_t *retval)
 		    &count, &eofflag, ctx);
 		ut->uu_flag &= ~UT_KERN_RAGE_VNODES;
 	}
+
+#if CONFIG_UNION_MOUNTS
+	/* Match getdirentriesattr: consume the upper directory before moving
+	 * this open descriptor to the corresponding lower union directory.
+	 * Snapshot enumeration must stay on the requested snapshot directory.
+	 * Recheck lower-directory access before publishing the new vnode.
+	 */
+	if (!error && !count && eofflag &&
+	    !(uap->options & FSOPT_LIST_SNAPSHOT) &&
+	    (dvp->v_mount->mnt_flag & MNT_UNION)) {
+		vnode_t uvp;
+		int union_error = lookup_traverse_union(dvp, &uvp, ctx);
+		if (!union_error) {
+			if (uvp->v_type != VDIR) {
+				union_error = ENOTDIR;
+			}
+#if CONFIG_MACF
+			if (!union_error) {
+				union_error = mac_vnode_check_readdir(ctx, uvp);
+			}
+#endif
+			if (!union_error) {
+				union_error = vnode_authorize(uvp, NULL, action, ctx);
+			}
+			if (!union_error) {
+				union_error = vnode_ref_ext(uvp, fp->fp_glob->fg_flag & O_EVTONLY, 0);
+			}
+			if (!union_error) {
+				fp_set_data(fp, uvp);
+				fp->fp_glob->fg_offset = 0;
+				vnode_rele_internal(dvp, fp->fp_glob->fg_flag & O_EVTONLY, 0, 0);
+				vnode_put(dvp);
+				dvp = uvp;
+				/* The existing zero-offset path discards upper EOF and
+				 * buffered dirents before constructing the lower UIO. */
+				goto unionread;
+			}
+			vnode_put(uvp);
+		}
+		/* No corresponding lower directory is ordinary end-of-directory;
+		 * other failures must not silently hide lower entries. */
+		if (union_error != ENOENT) {
+			error = union_error;
+		}
+	}
+#endif
 
 	if (count) {
 		fvdata->fv_offset = uio_offset(auio);

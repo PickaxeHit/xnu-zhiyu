@@ -7668,6 +7668,13 @@ mount_list_add(mount_t mp)
 	}
 	mount_list_unlock();
 
+	/* Bring-up diagnostic (boot-arg mount-log=1): CoreServices' FileIDTree aborts on two volumes with the same device id. */
+	uint32_t virt_mount_log = 0;
+	if (PE_parse_boot_argn("mount-log", &virt_mount_log, sizeof(virt_mount_log)) && virt_mount_log) {
+		printf("mount-log: %s on %s from %s fsid %#x %#x\n", mp->mnt_vfsstat.f_fstypename, mp->mnt_vfsstat.f_mntonname,
+		    mp->mnt_vfsstat.f_mntfromname, mp->mnt_vfsstat.f_fsid.val[0], mp->mnt_vfsstat.f_fsid.val[1]);
+	}
+
 	return res;
 }
 
@@ -13503,4 +13510,28 @@ bool
 vnode_isappendonly(vnode_t vp)
 {
 	return os_atomic_load(&vp->v_ext_flag, relaxed) & VE_APPENDONLY;
+}
+
+/*
+ * Bring-up (boot-arg union-hide-lower=1): the owner chain union-mounts the SystemOS volume over the OS volume at "/", so files under "/"
+ * come from two APFS volumes with two device ids. CoreServices expects one device per mount point and aborts on a device id that no
+ * mount lists. The mount whose root vnode another mount covers reports the covering mount's device id and statfs.
+ */
+mount_t
+virt_union_top(mount_t mp)
+{
+	uint32_t enabled = 0;
+	vnode_t rvp = NULLVP;
+	mount_t top = mp;
+
+	if (mp == NULL || !PE_parse_boot_argn("union-hide-lower", &enabled, sizeof(enabled)) || !enabled) {
+		return mp;
+	}
+	if (VFS_ROOT(mp, &rvp, vfs_context_current()) == 0) {
+		if (rvp->v_mountedhere != NULL) {
+			top = rvp->v_mountedhere;
+		}
+		vnode_put(rvp);
+	}
+	return top;
 }

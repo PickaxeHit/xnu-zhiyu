@@ -16,9 +16,11 @@ LDFLAGS = -isysroot $(HOST_SDKROOT) -mmacosx-version-min=$(HOST_OS_VERSION)
 
 setsegname: $(OBJS)
 	@$(LOG_HOST_LD) "$@"
-	$(_v)$(HOST_CC) $(LDFLAGS) -o $@ $^
+	$(_v)$(HOST_CC) $(LDFLAGS) -o $@ $^ $(LINUX_HOST_LIBS)
+ifneq ($(HOST_PLATFORM),Linux)
 	@$(LOG_HOST_CODESIGN) "$@"
 	$(_v)env CODESIGN_ALLOCATE=$(HOST_CODESIGN_ALLOCATE) $(HOST_CODESIGN) -s - $@
+endif
 
 %.o: %.c
 	@$(LOG_HOST_CC) "$@"
@@ -28,3 +30,8 @@ do_build_setup:: setsegname
 
 include $(MakeInc_rule)
 include $(MakeInc_dir)
+
+ifeq ($(HOST_PLATFORM),Linux)
+CFLAGS := $(filter-out -isysroot $(HOST_SDKROOT) -mmacosx-version-min=$(HOST_OS_VERSION),$(CFLAGS)) $(LINUX_HOST_CFLAGS)
+LDFLAGS := $(filter-out -isysroot $(HOST_SDKROOT) -mmacosx-version-min=$(HOST_OS_VERSION),$(LDFLAGS))
+endif

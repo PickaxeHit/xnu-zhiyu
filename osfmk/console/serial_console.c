@@ -1,3 +1,4 @@
+#include <kern/boot_progress.h>
 /*
  * Copyright (c) 2000-2020 Apple, Inc. All rights reserved.
  *
@@ -136,6 +137,10 @@ uint32_t cons_ops_index = VC_CONS_OPS;
 SECURITY_READ_ONLY_LATE(uint32_t) cons_ops_index = VC_CONS_OPS;
 #endif
 
+/* UniXNU virt boards (vc-text=1): also write each console character to the other console. */
+extern bool console_mirror;
+bool console_mirror = false;
+
 LCK_GRP_DECLARE(console_lck_grp, "console");
 
 /* If the NMI string is entered into the console, the system will enter the debugger. */
@@ -251,6 +256,7 @@ get_cons_ops_index(void)
 static inline void
 _cnputc(char c, bool poll)
 {
+	if (boot_progress_active()) { boot_progress_putc(c); return; }
 	bool in_debugger = (kernel_debugger_entry_count > 0);
 	const uint32_t idx = get_cons_ops_index();
 
@@ -261,6 +267,9 @@ _cnputc(char c, bool poll)
 	}
 
 	cons_ops[idx].putc(c, poll);
+	if (console_mirror) {
+		cons_ops[idx == SERIAL_CONS_OPS ? VC_CONS_OPS : SERIAL_CONS_OPS].putc(c, poll);
+	}
 }
 
 /**
