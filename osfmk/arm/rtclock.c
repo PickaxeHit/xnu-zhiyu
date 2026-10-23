@@ -328,6 +328,11 @@ rtclock_intr(__unused unsigned int is_user_context)
 	unsigned int             user_mode;
 	uintptr_t                pc;
 
+#if XNU_NATIVE_DWC3_CONSOLE
+	extern void unixnu_dwc3_poll(void);
+	unixnu_dwc3_poll();
+#endif
+
 	cdp = getCpuDatap();
 
 	cdp->cpu_stat.timer_cnt++;

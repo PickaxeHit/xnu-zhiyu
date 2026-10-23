@@ -304,6 +304,16 @@
 
 
 
+#ifdef ARM64_BOARD_CONFIG_BCM2837
+#include <pexpert/arm64/BCM2837.h>
+
+#define MAX_L2_CLINE                   6
+#define MAX_CPUS                       8 /* SM8550 (sheng) and SM8350 (zeta) have eight cores */
+#define MAX_CPU_CLUSTERS               1
+
+#define NO_XNU_PLATFORM_ERROR_HANDLER  1
+#endif  /* ARM64_BOARD_CONFIG_BCM2837 */
+
 #ifdef ARM64_BOARD_CONFIG_VMAPPLE
 #include <pexpert/arm64/VMAPPLE.h>
 

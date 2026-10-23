@@ -527,6 +527,7 @@ kernel_bootstrap(void)
 	code_signing_config_t cs_config;
 
 	printf("%s\n", version); /* log kernel version */
+	printf("Kernel boot args: %s\n", PE_boot_args());
 
 #if HAS_UPSI_FAILURE_INJECTION
 	check_for_failure_injection(XNU_STAGE_BOOTSTRAP_START);
@@ -861,6 +862,7 @@ kernel_bootstrap_thread(void)
 	csm_initialize_provisioning_profiles();
 #endif
 
+#if !defined(BCM2837) || (defined(XNU_NATIVE_TRUST_CACHE) && XNU_NATIVE_TRUST_CACHE)
 	kernel_bootstrap_log("trust_cache_init");
 
 	/* Initialize the runtime for the trust cache interface */
@@ -868,6 +870,7 @@ kernel_bootstrap_thread(void)
 
 	/* Load the static and engineering trust caches */
 	load_static_trust_cache();
+#endif
 
 	kernel_startup_initialize_upto(STARTUP_SUB_LOCKDOWN);
 

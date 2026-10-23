@@ -128,7 +128,7 @@ pe_init_fill_buffer_from_property(DTEntry entry, const char *property_name, char
 static void
 check_for_panic_log(void)
 {
-#ifdef PLATFORM_PANIC_LOG_PADDR
+#if defined(PLATFORM_PANIC_LOG_PADDR) && !(defined(XNU_DT_PANIC_REGION) && XNU_DT_PANIC_REGION)
 	gPanicBase = ml_io_map_wcomb(PLATFORM_PANIC_LOG_PADDR, PLATFORM_PANIC_LOG_SIZE);
 	panic_text_len = PLATFORM_PANIC_LOG_SIZE - sizeof(struct embedded_panic_header);
 	gPanicSize = PLATFORM_PANIC_LOG_SIZE;
@@ -158,7 +158,10 @@ check_for_panic_log(void)
 		return;
 	}
 
-	if (kSuccess != SecureDTGetProperty(entry, "reg", (void const **)&reg_prop, &size)) {
+	if (kSuccess != SecureDTGetProperty(entry, "reg", (void const **)&reg_prop, &size) ||
+	    size != 2 * sizeof(*reg_prop) || !reg_prop[0] ||
+	    reg_prop[1] < sizeof(struct embedded_panic_header) ||
+	    reg_prop[0] > UINTPTR_MAX - reg_prop[1]) {
 		return;
 	}
 
@@ -166,11 +169,17 @@ check_for_panic_log(void)
 		return;
 	}
 
-	if (kSuccess != SecureDTGetProperty(chosen, "embedded-panic-log-size", (void const **) &panic_region_length, &size)) {
+	if (kSuccess != SecureDTGetProperty(chosen, "embedded-panic-log-size", (void const **) &panic_region_length, &size) ||
+	    size != sizeof(*panic_region_length) ||
+	    panic_region_length[0] < sizeof(struct embedded_panic_header) ||
+	    panic_region_length[0] > reg_prop[1]) {
 		return;
 	}
 
 	gPanicBase = ml_io_map_wcomb(reg_prop[0], panic_region_length[0]);
+	if (!gPanicBase) {
+		return;
+	}
 
 	/* Deduct the size of the panic header from the panic region size */
 	panic_text_len = panic_region_length[0] - sizeof(struct embedded_panic_header);
@@ -402,6 +411,10 @@ PE_init_iokit(void)
 	}
 
 	InitIOKit(PE_state.deviceTreeHead);
+#if defined(XNU_SOURCE_CORECRYPTO14) && XNU_SOURCE_CORECRYPTO14
+	extern void source_corecrypto14_bootstrap(void);
+	source_corecrypto14_bootstrap();
+#endif
 	ConfigureIOKit();
 }
 
@@ -552,7 +565,10 @@ PE_create_console(void)
 	 */
 	check_for_panic_log();
 
-	if (PE_state.video.v_display) {
+	/* The ARM graphics path otherwise ignores -v and hides the kernel log. */
+	int verbose = 0;
+	PE_parse_boot_argn("-v", &verbose, sizeof(verbose));
+	if (PE_state.video.v_display && !verbose) {
 		PE_initialize_console(&PE_state.video, kPEGraphicsMode);
 	} else {
 		PE_initialize_console(&PE_state.video, kPETextMode);

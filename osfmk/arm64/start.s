@@ -33,7 +33,9 @@
 #include <pexpert/arm64/board_config.h>
 #include <mach_assert.h>
 #include <machine/asm.h>
+#if defined(APPLE_ARM64_ARCH_FAMILY)
 #include <arm64/tunables/tunables.s>
+#endif
 #include <arm64/exception_asm.h>
 
 #if __ARM_KERNEL_PROTECT__
@@ -143,8 +145,8 @@ LEXT(reset_vector)
 	adrp	x19, EXT(ResetHandlerData)@page			// Get address of the reset handler data
 	add		x19, x19, EXT(ResetHandlerData)@pageoff
 	mrs		x15, MPIDR_EL1						// Load MPIDR to get CPU number
-#if HAS_CLUSTER
-	and		x0, x15, #0xFFFF					// CPU number in Affinity0, cluster ID in Affinity1
+#if HAS_CLUSTER || defined(BCM2837)
+	and		x0, x15, #0xFFFF					// CPU number in Affinity0, cluster ID in Affinity1 (SM8550 and SM8350 number cores in Affinity1)
 #else
 	and		x0, x15, #0xFF						// CPU number is in MPIDR Affinity Level 0
 #endif
@@ -706,6 +708,19 @@ common_start:
 	dsb		ish
 
 
+#if defined(BCM2837) && (!defined(XNU_NATIVE_ARCH_TIMER) || !XNU_NATIVE_ARCH_TIMER)
+	// Setup timer interrupt routing; must be done before MMU is enabled
+	mrs		x15, MPIDR_EL1						// Load MPIDR to get CPU number
+	and		x15, x15, #0xFF						// CPU number is in MPIDR Affinity Level 0
+	mov		x0, #0x4000
+	lsl		x0, x0, #16
+	add		x0, x0, #0x0040						// x0: 0x4000004X Core Timers interrupt control
+	add		x0, x0, x15, lsl #2
+	mov		w1, #0xF0 						// x1: 0xF0 	  Route to Core FIQs
+	str		w1, [x0]
+	isb		sy
+#endif
+
 #ifndef __ARM_IC_NOALIAS_ICACHE__
 	/* Invalidate the TLB and icache on systems that do not guarantee that the
 	 * caches are invalidated on reset.
@@ -781,10 +796,13 @@ common_start:
 	// Initialization common to all non-virtual Apple targets
 #endif  // APPLE_ARM64_ARCH_FAMILY
 
+
+#if defined(APPLE_ARM64_ARCH_FAMILY)
 	// Read MIDR before start of per-SoC tunables
 	mrs x12, MIDR_EL1
 
 	APPLY_TUNABLES x12, x13, x14
+#endif
 
 #if HAS_CLUSTER && !NO_CPU_OVRD
 	// Unmask external IRQs if we're restarting from non-retention WFI

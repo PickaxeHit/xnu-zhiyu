@@ -84,6 +84,24 @@ struct pe_serial_functions {
 
 MARK_AS_HIBERNATE_DATA_CONST_LATE static struct pe_serial_functions* gPESF = NULL;
 
+#if XNU_NATIVE_DWC3_CONSOLE
+extern bool unixnu_dwc3_init(void);
+extern unsigned int unixnu_dwc3_ready(void);
+extern void unixnu_dwc3_put(uint8_t);
+extern unsigned int unixnu_dwc3_receive_ready(void);
+extern uint8_t unixnu_dwc3_receive(void);
+static void unixnu_dwc3_noop(void) { }
+static struct pe_serial_functions unixnu_dwc3_functions = {
+    .init = unixnu_dwc3_noop,
+    .transmit_ready = unixnu_dwc3_ready,
+    .transmit_data = unixnu_dwc3_put,
+    .receive_ready = unixnu_dwc3_receive_ready,
+    .receive_data = unixnu_dwc3_receive,
+    .device = SERIAL_UNKNOWN,
+};
+#endif
+
+
 /**
  * Whether uart has been initialized already. This value is kept across a
  * sleep/wake cycle so we know we need to reinitialize when serial_init is
@@ -898,6 +916,14 @@ serial_init(void)
 
 		return gPESF != NULL;
 	}
+
+#if XNU_NATIVE_DWC3_CONSOLE
+	if (unixnu_dwc3_init()) {
+		register_serial_functions(&unixnu_dwc3_functions);
+		uart_initted = true;
+		return 1;
+	}
+#endif
 
 	soc_base = pe_arm_get_soc_base_phys();
 
