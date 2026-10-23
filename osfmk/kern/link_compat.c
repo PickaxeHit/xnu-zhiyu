@@ -28,3 +28,14 @@ pmap_pending_preemption(void)
 {
 	return !!(*((volatile ast_t *)ast_pending()) & AST_URGENT);
 }
+
+#if XNU_TARGET_OS_OSX
+/* The macOS-target kernel keeps the syscall table entry but the open-source tree only implements it for !XNU_TARGET_OS_OSX. */
+int
+pid_hibernate(void *p, void *args, int *ret)
+{
+	(void)p; (void)args;
+	*ret = 45; /* ENOTSUP */
+	return 45;
+}
+#endif

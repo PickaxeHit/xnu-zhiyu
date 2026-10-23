@@ -2860,6 +2860,7 @@ compressor_needs_to_swap()
 	/*
 	 * Thrashing detection disabled.
 	 */
+	bool compressor_is_thrashing = false; /* port: still read after the label below */
 #else /* (XNU_TARGET_OS_OSX && __arm64__) */
 
 	bool compressor_is_thrashing = vm_compressor_is_thrashing();
