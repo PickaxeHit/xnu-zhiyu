@@ -1704,6 +1704,15 @@ lookup_error:
 		    !(ndp->ni_flag & NAMEI_NOUNION)) {
 			tdp = dp;
 			error = lookup_traverse_union(tdp, &dp, ctx);
+			if (error == 0 && dp->v_mount == tdp->v_mount) {
+				/*
+				 * The directory's path in the covered mount led back into this one (the owner chain's SystemOS volume over
+				 * the OS volume at "/": the OS volume's /System/Library/Frameworks/X.framework links to
+				 * /System/Cryptexes/OS/..., which is "/" again), so the lookup would retry the same directory forever.
+				 */
+				vnode_put(dp);
+				error = ENOENT;
+			}
 			vnode_put(tdp);
 			if (error) {
 				dp = NULLVP;
