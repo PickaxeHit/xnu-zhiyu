@@ -2998,6 +2998,14 @@ exec_activate_image(struct image_params *imgp)
 	/* Use excpath, which contains the copyin-ed exec path */
 	DTRACE_PROC1(exec, uintptr_t, excpath);
 
+	/* UniXNU virt boards: exec-log=2 also reports the start of every activation (an exec that never returns) */
+	{
+		int value = 0;
+		if (PE_parse_boot_argn("exec-log", &value, sizeof(value)) && value >= 2) {
+			printf("exec-begin: pid %d %s path %s\n", proc_getpid(current_proc()), current_proc()->p_comm, excpath);
+		}
+	}
+
 	ndp = kalloc_type(struct nameidata, Z_WAITOK | Z_ZERO | Z_NOFAIL);
 
 	NDINIT(ndp, LOOKUP, OP_LOOKUP, FOLLOW | LOCKLEAF | AUDITVNPATH1,

@@ -150,6 +150,8 @@ reboot(struct proc *p, struct reboot_args *uap, __unused int32_t *retval)
 skip_cred_check:
 #endif
 #endif
+	/* bring-up diagnostic: who reboots the machine (no panic string reaches the log otherwise) */
+	printf("reboot: pid %d %s opt %#x error %d%s%s\n", proc_pid(p), p->p_comm, uap->opt, error, message ? " message " : "", message ? message : "");
 	if (!error) {
 		OSBitOrAtomic(P_REBOOT, &p->p_flag);  /* No more signals for this proc */
 		error = reboot_kernel(uap->opt, message);
