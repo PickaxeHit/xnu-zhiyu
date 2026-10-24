@@ -1810,3 +1810,38 @@ netboot_root(void)
 	return 0;
 }
 #endif
+
+#ifdef BCM2837
+/* port: for osfmk/kern/exception.c's sample-pid diagnostic: what a sleeping BSD thread says it waits for */
+const char *
+virt_thread_wmesg(thread_t thread)
+{
+	struct uthread *ut = get_bsdthread_info(thread);
+	return (ut != NULL && ut->uu_wmesg != NULL) ? ut->uu_wmesg : "-";
+}
+#endif
+
+#ifdef BCM2837
+#include <sys/bsdtask_info.h>
+/* port: name the file behind a user address of TASK (sample-pid diagnostic): returns the region start, fills BUF with the vnode path */
+uint64_t
+virt_region_path(task_t task, uint64_t address, char *buf, int len, uint64_t *size)
+{
+	struct proc_regioninfo_internal info;
+	uintptr_t vnodeaddr = 0;
+	uint32_t vid = 0;
+
+	buf[0] = '\0';
+	*size = 0;
+	if (fill_procregioninfo(task, address, &info, &vnodeaddr, &vid) == 0) {
+		return 0;
+	}
+	*size = info.pri_size;
+	if (vnodeaddr != 0 && vnode_getwithvid((vnode_t)vnodeaddr, vid) == 0) {
+		int l = len;
+		vn_getpath((vnode_t)vnodeaddr, buf, &l);
+		vnode_put((vnode_t)vnodeaddr);
+	}
+	return info.pri_address;
+}
+#endif

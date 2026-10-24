@@ -73,6 +73,7 @@
  */
 
 #include <sys/param.h>
+#include <pexpert/pexpert.h>
 #include <sys/systm.h>
 #include <sys/filedesc.h>
 #include <sys/ioctl.h>
@@ -700,6 +701,30 @@ write_internal(struct proc *p, int fd, user_addr_t buf, user_size_t nbyte,
 int
 write_nocancel(struct proc *p, struct write_nocancel_args *uap, user_ssize_t *retval)
 {
+#if defined(BCM2837)
+	/* bring-up diagnostic (boot-arg stderr-log=1): show what processes write to stdout/stderr (dyld and daemon error messages) */
+	{
+		static int stderr_log = -1;
+		if (stderr_log < 0) {
+			int v = 0;
+			PE_parse_boot_argn("stderr-log", &v, sizeof(v));
+			stderr_log = v ? 1 : 0;
+		}
+		if (stderr_log && (uap->fd == 1 || uap->fd == 2) && uap->nbyte) {
+			char buf[160];
+			size_t n = uap->nbyte < sizeof(buf) - 1 ? (size_t)uap->nbyte : sizeof(buf) - 1;
+			if (copyin(uap->cbuf, buf, n) == 0) {
+				for (size_t i = 0; i < n; i++) {
+					if (buf[i] == '\n' || buf[i] == '\r') {
+						buf[i] = ' ';
+					}
+				}
+				buf[n] = 0;
+				printf("fd%d: pid %d %s: %s\n", uap->fd, proc_getpid(p), p->p_comm, buf);
+			}
+		}
+	}
+#endif
 	return write_internal(p, uap->fd, uap->cbuf, uap->nbyte, (off_t)-1, 0,
 	           NULL, retval);
 }

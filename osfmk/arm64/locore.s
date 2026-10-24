@@ -834,6 +834,19 @@ Lel1_sp1_synchronous_vector_continue:
 LEXT(el1_sp1_synchronous_vector_long_spill_failed)
 	TRAP_UNWIND_PROLOGUE
 	TRAP_UNWIND_DIRECTIVES
+	/* port bring-up: record ESR/ELR/FAR/SP of the fault we could not spill */
+	adrp	x0, EXT(port_exc)@page
+	add		x0, x0, EXT(port_exc)@pageoff
+	mrs		x1, ESR_EL1
+	str		x1, [x0]
+	mrs		x1, ELR_EL1
+	str		x1, [x0, #8]
+	mrs		x1, FAR_EL1
+	str		x1, [x0, #16]
+	mov		x1, sp
+	str		x1, [x0, #24]
+	mov		x1, #1
+	str		x1, [x0, #32]
 	/*
 	 * We couldn't process the exception due to either having an invalid
 	 * exception stack or because we previously tried to process it and failed.

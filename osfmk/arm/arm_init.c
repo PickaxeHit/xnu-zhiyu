@@ -358,9 +358,12 @@ arm_init(
 	DTEntry chosen = NULL;
 	unsigned int dt_entry_size = 0;
 
+	port_crumb = 100;
 	arm_slide_rebase_and_sign_image();
+	port_crumb = 101;
 
 	arm_static_if_init(args);
+	port_crumb = 102;
 
 	/* If kernel integrity is supported, use a constant copy of the boot args. */
 	const_boot_args = *args;

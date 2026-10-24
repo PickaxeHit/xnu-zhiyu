@@ -251,6 +251,8 @@ static_if_init(const char *args)
 {
 	struct static_if_entry *sie = __static_if_entries_end;
 	unsigned long sie_flags;
+	extern volatile unsigned long long port_crumb;
+	port_crumb = 110;
 	static_if_key_t sie_key;
 
 	while (--sie >= __static_if_entries) {
@@ -262,12 +264,16 @@ static_if_init(const char *args)
 		sie_key->sik_entries_count++;
 	}
 
+	port_crumb = 111;
 	for (static_if_initializer *f = __static_if_initializer_entries;
 	    f < __static_if_initializer_entries_end; f++) {
+		port_crumb = 112;
 		(*f)(args);
+		port_crumb = 113;
 	}
 
 	ml_static_if_flush_icache();
+	port_crumb = 114;
 }
 
 MARK_AS_FIXUP_TEXT void

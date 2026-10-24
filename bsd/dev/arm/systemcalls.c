@@ -88,6 +88,9 @@ extern int mach_trap_count;
  * Outputs:	none
  */
 TUNABLE(bool, virt_syscall_err_log, "syscall-err-log", false);
+static char virt_sc_trace_name[96];   /* comma-separated process names */
+static int virt_sc_trace_state;
+static int virt_sc_trace_all;     /* boot-arg sc-trace-all=1: also the calls that succeed */   /* 0: boot-arg not read yet, 1: off, 2: on */
 
 void
 unix_syscall(
@@ -187,6 +190,39 @@ unix_syscall(
 #if CONFIG_MACF
 skip_syscall:
 #endif /* CONFIG_MACF */
+
+	if (__improbable(virt_sc_trace_state != 1)) {
+		/* bring-up diagnostic (boot-arg sc-trace=<name>[,<name>...]): every failing syscall of those processes, with the path of the path-taking ones */
+		if (virt_sc_trace_state == 0) {
+			virt_sc_trace_state = PE_parse_boot_argn("sc-trace", virt_sc_trace_name, sizeof(virt_sc_trace_name)) ? 2 : 1;
+			(void)PE_parse_boot_argn("sc-trace-all", &virt_sc_trace_all, sizeof(virt_sc_trace_all));
+		}
+		bool virt_match = false;
+		if (virt_sc_trace_state == 2 && (virt_sc_trace_all || (error != 0 && error != ERESTART && error != EJUSTRETURN && error != EWOULDBLOCK)) && code != 202 && code != 74 && code != 169 && code != 327 && code != 336 && code != 75 && code != 73 &&
+		    code != 92 && code != 6 && code != 25 && code != 24) {
+			/* noisy calls (sigaction/mprotect/mmap/close/...) are skipped; the list holds comma-separated names */
+			for (const char *n = virt_sc_trace_name; *n && !virt_match;) {
+				size_t l = 0;
+				while (n[l] && n[l] != ',') {
+					l++;
+				}
+				if (l && l <= 16 && strncmp(proc->p_comm, n, l) == 0 && (l == 16 || proc->p_comm[l] == 0)) {
+					virt_match = true;
+				}
+				n += l + (n[l] == ',');
+			}
+		}
+		if (virt_match) {
+			char virt_p[100] = "";
+			size_t virt_l;
+			int idx = (code == 463 || code == 470) ? 1 : 0;   /* openat, fstatat64 */
+			if (code == 5 || code == 398 || code == 463 || code == 338 || code == 340 || code == 33 || code == 58 || code == 470 ||
+			    code == 345 || code == 220 || code == 11 || code == 12 || code == 61 || code == 73) {
+				(void)copyinstr((user_addr_t)uthread->uu_arg[idx], virt_p, sizeof(virt_p), &virt_l);
+			}
+			printf("sc: %s %d err %d a0 %llx '%s'\n", proc->p_comm, code, error, (unsigned long long)uthread->uu_arg[0], virt_p);
+		}
+	}
 
 	if (__improbable(virt_syscall_err_log) && error != 0 && error != ERESTART && error != EJUSTRETURN &&
 	    error != EWOULDBLOCK && code < 1024 && error < 128) {

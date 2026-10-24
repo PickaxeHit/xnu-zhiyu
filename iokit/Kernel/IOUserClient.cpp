@@ -2728,6 +2728,72 @@ is_io_service_match_property_table_bin(
 	return internal_io_service_match_property_table(service, matching, matchingCnt, matches);
 }
 
+
+#ifdef BCM2837
+/* bring-up diagnostic (boot-arg iokit-log=NAME[,NAME...]): what the named processes look up and open in the IORegistry */
+static bool
+virt_iokit_log_enabled(void)
+{
+	static char names[64];
+	static int state;     /* 0: not read, 1: off, 2: on */
+	if (state == 0) {
+		state = PE_parse_boot_argn("iokit-log", names, sizeof(names)) ? 2 : 1;
+	}
+	if (state != 2) {
+		return false;
+	}
+	char comm[MAXCOMLEN + 1];
+	proc_selfname(comm, sizeof(comm));
+	for (const char *n = names; *n;) {
+		size_t l = 0;
+		while (n[l] && n[l] != ',') {
+			l++;
+		}
+		if (l && strncmp(comm, n, l) == 0 && comm[l] == 0) {
+			return true;
+		}
+		n += l + (n[l] == ',');
+	}
+	return false;
+}
+
+static void
+virt_iokit_log_match(const char *what, OSObject *matching, kern_return_t kr)
+{
+	if (!virt_iokit_log_enabled()) {
+		return;
+	}
+	char text[240];
+	size_t at = 0;
+	text[0] = 0;
+	OSSerialize *serializer = OSSerialize::withCapacity(1024);
+	if (serializer && matching && matching->serialize(serializer)) {
+		const char *raw = serializer->text();
+		bool tag = false;
+		for (size_t k = 0; raw[k] && at + 2 < sizeof(text); k++) {
+			char c = raw[k];
+			if (c == '<') {
+				tag = true;
+				if (at && text[at - 1] != ' ') {
+					text[at++] = ' ';
+				}
+			} else if (c == '>') {
+				tag = false;
+			} else if (!tag && c != '\n' && c != '\t') {
+				text[at++] = c;
+			}
+		}
+		text[at] = 0;
+	}
+	if (serializer) {
+		serializer->release();
+	}
+	char comm[MAXCOMLEN + 1];
+	proc_selfname(comm, sizeof(comm));
+	printf("iokit: %s %s: %s -> 0x%x\n", comm, what, text, kr);
+}
+#endif
+
 static kern_return_t
 internal_io_service_get_matching_services(
 	mach_port_t main_port,
@@ -2753,6 +2819,9 @@ internal_io_service_get_matching_services(
 	} else {
 		kr = kIOReturnBadArgument;
 	}
+#ifdef BCM2837
+	virt_iokit_log_match("services", obj, kr);
+#endif
 
 	if (obj) {
 		obj->release();
@@ -2836,6 +2905,9 @@ internal_io_service_get_matching_service(
 	} else {
 		kr = kIOReturnBadArgument;
 	}
+#ifdef BCM2837
+	virt_iokit_log_match("service", obj, kr);
+#endif
 
 	if (obj) {
 		obj->release();
@@ -2936,6 +3008,9 @@ internal_io_service_add_notification(
 			continue;
 		}
 		IOTaskRegistryCompatibilityMatching(current_task(), dict);
+#ifdef BCM2837
+		virt_iokit_log_match(notification_type, obj, 0);
+#endif
 
 		if ((sym == gIOPublishNotification)
 		    || (sym == gIOFirstPublishNotification)) {
@@ -4623,6 +4698,13 @@ is_io_service_open_extended(
 	}while (false);
 
 	*connection = client;
+#ifdef BCM2837
+	if (virt_iokit_log_enabled()) {
+		char comm[MAXCOMLEN + 1];
+		proc_selfname(comm, sizeof(comm));
+		printf("iokit: %s open %s type %u -> 0x%x\n", comm, service->getMetaClass()->getClassName(), connect_type, res);
+	}
+#endif
 	*result = res;
 
 	return err;
