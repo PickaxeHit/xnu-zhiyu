@@ -60,6 +60,9 @@ $(GENERATED_HEADERS) : \
 	%.h : %.iig
 	@$(LOG_IIG) "$@"
 	$(_v)$(IIG) --def $< --header $@ --impl $(patsubst %.h,%.iig.cpp,$@) --framework-name DriverKit ${OTHER_IIG_FLAGS} -- ${OTHER_IIG_CFLAGS} $(_vstdout)
+	@# port: without Apple clang's __builtin_load_member_function_pointer iig falls back to a union pun, which keeps the member function pointer's
+	@# pointer-auth discriminator and then fails the call through the C function pointer type; OSMemberFunctionCast resigns it correctly
+	$(_v)sed -i 's|^#define SimpleMemberFunctionCast(cfnty, self, func) ({ union.*$$|#define SimpleMemberFunctionCast(cfnty, self, func) OSMemberFunctionCast(cfnty, \&(self), func)|' $(patsubst %.h,%.iig.cpp,$@)
 
 $(GENERATED_IMPL) : $(GENERATED_HEADERS)
 

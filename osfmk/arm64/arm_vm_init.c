@@ -1682,6 +1682,16 @@ arm_vm_prot_finalize(boot_args * args __unused)
 	}
 
 	/* tighten permissions on kext read only data and code */
+#ifdef BCM2837
+	/*
+	 * port: with 4 KiB pages the kernel's own __TEXT, which sits inside the collection's __PRELINK_TEXT, is large enough to have been
+	 * mapped with the contiguous hint; re-protecting it here without the hint trips the active-mapping assert. It is already RNX.
+	 */
+	if (kernel_mach_header_is_in_fileset(&_mh_execute_header) && segTEXTB >= segPRELINKTEXTB && segTEXTB + segSizeTEXT <= segPRELINKTEXTB + segSizePRELINKTEXT) {
+		arm_vm_page_granular_RNX(segPRELINKTEXTB, segTEXTB - segPRELINKTEXTB, ARM64_GRANULE_ALLOW_BLOCK);
+		arm_vm_page_granular_RNX(segTEXTB + segSizeTEXT, segPRELINKTEXTB + segSizePRELINKTEXT - (segTEXTB + segSizeTEXT), ARM64_GRANULE_ALLOW_BLOCK);
+	} else
+#endif
 	arm_vm_page_granular_RNX(segPRELINKTEXTB, segSizePRELINKTEXT, ARM64_GRANULE_ALLOW_BLOCK);
 	arm_vm_page_granular_RNX(segPLKDATACONSTB, segSizePLKDATACONST, ARM64_GRANULE_ALLOW_BLOCK);
 

@@ -1009,7 +1009,20 @@ kalloc_type_view_copy(
 		 * Note that KT_VAR_DATA_HEAP is fake "data" heap, variable kalloc_type handles
 		 * the actual redirection in the entry points kalloc/kfree_type_var_impl.
 		 */
+#ifdef BCM2837
+		/* port: the views of kexts carry Apple's real type signatures, but the kernel's are all data (no type summary); one heap policy for both */
+		if (!kalloc_type_is_data(kt_flags)) {
+			/* the entry points read the flag from the view itself */
+			if (type == KTV_FIXED) {
+				((kalloc_type_view_t)cur)->kt_flags |= KT_DATA_ONLY;
+			} else {
+				((kalloc_type_var_view_t)cur)->kt_flags |= KT_DATA_ONLY;
+			}
+		}
+		if (true) {
+#else
 		if (kalloc_type_is_data(kt_flags)) {
+#endif
 			kalloc_type_func(type, handle_data_view, cur);
 			cur += kalloc_type_func(type, view_sz);
 			continue;

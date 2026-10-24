@@ -3400,6 +3400,13 @@ ml_unsafe_kernel_text_init(void)
 		_unsafe_kernel_text_initialized = true;
 		_unsafe_kernel_text = (0 == *(const int *)value);
 	}
+#ifdef BCM2837
+	else {
+		/* port: the device tree carries no iBoot CTRR property; kernel text is never writable here */
+		_unsafe_kernel_text_initialized = true;
+		_unsafe_kernel_text = false;
+	}
+#endif
 }
 STARTUP(TUNABLES, STARTUP_RANK_FIRST, ml_unsafe_kernel_text_init);
 

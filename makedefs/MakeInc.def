@@ -1036,8 +1036,8 @@ LDFLAGS_KERNEL_PROFILEX86_64H = $(LDFLAGS_KERNEL_RELEASEX86_64H)
 LDFLAGS_KERNEL_GENARM64 = \
 	-Wl,-pie \
 	-Wl,-static \
-	-Wl,-segaddr,__PRELINK_TEXT,$(ARM64_PLKSEG_ADDR) \
-	-Wl,-image_base,$(ARM64_LINK_ADDR) \
+	$(if $(XNU_KC_SEGADDRS),,-Wl,-segaddr,__PRELINK_TEXT,$(ARM64_PLKSEG_ADDR)) \
+	$(if $(XNU_KC_SEGADDRS),$(XNU_KC_SEGADDRS),-Wl,-image_base,$(ARM64_LINK_ADDR)) \
 	\
 	-Wl,-rename_section,__HIB,__text,__TEXT_EXEC,__hib_text \
 	\

@@ -105,6 +105,7 @@ static void ubc_cs_free(struct ubc_info *uip);
 static boolean_t ubc_cs_supports_multilevel_hash(struct cs_blob *blob);
 static kern_return_t ubc_cs_convert_to_multilevel_hash(struct cs_blob *blob);
 #if defined(XNU_NATIVE_CS_HASH_CACHE) && XNU_NATIVE_CS_HASH_CACHE
+#include <mach/mach_vm.h>   /* mach_vm_protect */
 static int cs_native4k_prepare(vnode_t vp, struct cs_blob *blob);
 #endif
 
@@ -5953,7 +5954,7 @@ cs_native4k_prepare(vnode_t vp, struct cs_blob *blob)
 			memcpy((void *)(storage + index * md->cs_size), digest, md->cs_size);
 		}
 	}
-	kr = vm_map_protect(kernel_map, storage, storage + allocation, VM_PROT_READ, TRUE);
+	kr = mach_vm_protect(kernel_map, storage, allocation, TRUE, VM_PROT_READ);
 	if (kr != KERN_SUCCESS) {
 		error = EPERM;
 		goto out;
