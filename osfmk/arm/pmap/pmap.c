@@ -3108,12 +3108,25 @@ pmap_create_options_internal(
 	}
 
 	p->ttep = ml_static_vtop((vm_offset_t)p->tte);
+	p->hw_tte = pmap_tt1_allocate(p, pmap_root_alloc_size(p), 0);
+	if (!p->hw_tte) {
+		pmap_tt1_deallocate(p, p->tte, pmap_root_alloc_size(p), 0);
+		p->tte = NULL;
+		local_kr = KERN_RESOURCE_SHORTAGE;
+		goto tt1_alloc_fail;
+	}
+	p->hw_ttep = ml_static_vtop((vm_offset_t)p->hw_tte);
 	PMAP_TRACE(4, PMAP_CODE(PMAP__TTE), VM_KERNEL_ADDRHIDE(p), VM_KERNEL_ADDRHIDE(p->min), VM_KERNEL_ADDRHIDE(p->max), p->ttep);
 
 	/* nullify the translation table */
 	for (i = 0; i < tte_index_max; i++) {
 		p->tte[i] = ARM_TTE_TYPE_FAULT;
 	}
+
+	for (i = 0; i < tte_index_max; i++) {
+		p->hw_tte[i] = ARM_TTE_TYPE_FAULT;
+	}
+	p->hw_tte[0] = (p->ttep & ARM_TTE_TABLE_MASK) | ARM_TTE_TYPE_TABLE | ARM_TTE_VALID;
 
 	FLUSH_PTE();
 
@@ -3397,6 +3410,11 @@ pmap_destroy_internal(
 		pmap_tt1_deallocate(pmap, pmap->tte, pmap_root_alloc_size(pmap), 0);
 		pmap->tte = (tt_entry_t *) NULL;
 		pmap->ttep = 0;
+	}
+	if (pmap->hw_tte) {
+		pmap_tt1_deallocate(pmap, pmap->hw_tte, pmap_root_alloc_size(pmap), 0);
+		pmap->hw_tte = (tt_entry_t *) NULL;
+		pmap->hw_ttep = 0;
 	}
 
 	assert((tt_free_entry_t*)pmap->tt_entry_free == NULL);
@@ -7958,7 +7976,7 @@ pmap_switch_user_ttb(pmap_t pmap, pmap_cpu_data_t *cpu_data_ptr)
 
 
 	if (pmap != kernel_pmap) {
-		set_mmu_ttb((pmap->ttep & TTBR_BADDR_MASK) | (((uint64_t)pmap->hw_asid) << TTBR_ASID_SHIFT));
+		set_mmu_ttb((pmap->hw_ttep & TTBR_BADDR_MASK) | (((uint64_t)pmap->hw_asid) << TTBR_ASID_SHIFT));
 	} else if (!pmap_user_ttb_is_clear()) {
 		pmap_clear_user_ttb_internal();
 	}

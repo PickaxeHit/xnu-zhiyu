@@ -344,6 +344,14 @@ struct pmap {
 	pmap_paddr_t ttep;
 
 	/*
+	 * The table TTBR0 points at: a level-0 table whose entry 0 is the root above. Userland built for macOS strips pointer
+	 * authentication codes with a 47-bit mask, so the hardware address width (TCR.T0SZ, where the code starts) has to be
+	 * at least 47 bits, while this pmap's own geometry stays the 39-bit full-page level-1 root.
+	 */
+	tt_entry_t *hw_tte;
+	pmap_paddr_t hw_ttep;
+
+	/*
 	 * The min and max fields represent the lowest and highest addressable VAs
 	 * as dictated strictly by the paging hierarchy (root level + root table size)
 	 * in conjunction with whether the root table is used with TTBR0, TTBR1, or VTTBR.

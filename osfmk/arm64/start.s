@@ -437,6 +437,7 @@ start_cpu:
 3:	add	$4, $4, PGBYTES
 	/* Refuse before a new table can overwrite adjacent kernel globals. */
 	add $6, x25, #(BOOTSTRAP_TABLE_BYTES >> 12), lsl #12
+	sub $6, $6, PGBYTES							// the last page of the pool is the TTBR0 level-0 table
 	cmp $4, $6
 	b.hs Lbootstrap_tables_exhausted
 
@@ -632,6 +633,17 @@ Lbootstrap_tables_exhausted:
 	// the early debugger rather than corrupting memory or forging a map.
 	b Lbootstrap_tables_exhausted
 Lbootstrap_tables_ready:
+	/*
+	 * TTBR0 walks from level 0 (T0SZ_HW): a table whose only entry points at the V=P L1 table. It is the last page of the
+	 * pool, which the invalidation above has cleared.
+	 */
+	add		x0, x25, #(BOOTSTRAP_TABLE_BYTES >> 12), lsl #12
+	sub		x0, x0, PGBYTES
+	mov		x1, #(ARM_TTE_BOOT_TABLE)
+	and		x2, x25, #(ARM_TTE_TABLE_MASK)
+	orr		x1, x1, x2
+	str		x1, [x0]
+
 	/* Ensure TTEs are visible */
 	dsb		ish
 
@@ -676,7 +688,9 @@ common_start:
 	 * arm_vm_init.c.
 	 */
 #endif
-	and		x0, x25, #(TTBR_BADDR_MASK)
+	add		x0, x25, #(BOOTSTRAP_TABLE_BYTES >> 12), lsl #12
+	sub		x0, x0, PGBYTES						// the TTBR0 level-0 table, last page of the pool
+	and		x0, x0, #(TTBR_BADDR_MASK)
 	mov		x19, lr
 	bl		EXT(set_mmu_ttb)
 	mov		lr, x19

@@ -103,6 +103,12 @@
  */
 #undef __ARM64_PMAP_SUBPAGE_L1__
 
+/*
+ * macOS 27's libmalloc reserves fixed ranges above 454 GiB (virt-user-va-512g.patch): the full-page L1 root, T0SZ/T1SZ 25 (39-bit
+ * VA, 512 GiB), not the 256 GiB sub-page root of the BCM2837 board configuration. VMAPPLE.h does the same.
+ */
+#undef __ARM64_PMAP_SUBPAGE_L1__
+
 /* For arm platforms, create one pset per cluster */
 #define MAX_PSETS MAX_CPU_CLUSTERS
 
@@ -1149,9 +1155,20 @@
 #define TCR_EL1_ASID 0
 #endif /* HAS_16BIT_ASID */
 
+/*
+ * The address width the hardware runs TTBR0 with. Pointer authentication codes sit above the top address bit, and macOS userland
+ * strips them with a 47-bit mask, so a 4 KiB build (T0SZ_BOOT 25, a level-1 root) lets TTBR0 start its walk at level 0 (T0SZ 17): the
+ * V=P bootstrap table and every user pmap go through a one-entry level-0 table (see start.s and pmap_create). The pmap's own
+ * geometry keeps T0SZ_BOOT; the width has to be right from the first instruction, since the code of a signed pointer follows it.
+ */
+#ifdef __ARM_16K_PG__
+#define T0SZ_HW T0SZ_BOOT
+#else
+#define T0SZ_HW 17ULL
+#endif
 #define TCR_EL1_BASE \
 	(TCR_IPS_VALUE | TCR_SH0_OUTER | TCR_ORGN0_WRITEBACK |         \
-	 TCR_IRGN0_WRITEBACK | (T0SZ_BOOT << TCR_T0SZ_SHIFT) |          \
+	 TCR_IRGN0_WRITEBACK | (T0SZ_HW << TCR_T0SZ_SHIFT) |          \
 	 TCR_SH1_OUTER | TCR_ORGN1_WRITEBACK | \
 	 TCR_IRGN1_WRITEBACK | (TCR_TG1_GRANULE_SIZE) |                 \
 	 TCR_TBI0_TOPBYTE_IGNORED | (TCR_TBID0_ENABLE) | TCR_E0PD_VALUE | \
@@ -1185,8 +1202,8 @@
 #endif /* CONFIG_SPTM */
 #endif /* __ARM_KERNEL_PROTECT__ */
 
-#define TCR_EL1_4KB  (TCR_EL1_BASE | (T1SZ_BOOT << TCR_T1SZ_SHIFT) | (TCR_TG0_GRANULE_4KB))
-#define TCR_EL1_16KB (TCR_EL1_BASE | (T1SZ_BOOT << TCR_T1SZ_SHIFT) | (TCR_TG0_GRANULE_16KB))
+#define TCR_EL1_4KB  ((TCR_EL1_BASE & ~(TCR_T0SZ_MASK << TCR_T0SZ_SHIFT)) | (T0SZ_BOOT << TCR_T0SZ_SHIFT) | (T1SZ_BOOT << TCR_T1SZ_SHIFT) | (TCR_TG0_GRANULE_4KB))
+#define TCR_EL1_16KB ((TCR_EL1_BASE & ~(TCR_T0SZ_MASK << TCR_T0SZ_SHIFT)) | (T0SZ_BOOT << TCR_T0SZ_SHIFT) | (T1SZ_BOOT << TCR_T1SZ_SHIFT) | (TCR_TG0_GRANULE_16KB))
 
 /*
  * Bit 55 of the VA is used to select which TTBR to use during a translation table walk.

@@ -1873,7 +1873,7 @@ user_fault_matches_pac_error_code(vm_offset_t fault_addr, uint64_t pc, bool data
 		 * EnhancedPAC2 CPUs don't encode error codes at fixed positions, so
 		 * treat all non-canonical address bits like potential poison bits.
 		 */
-		uint64_t mask = fault_addr_bitmask(64 - T0SZ_BOOT, 54);
+		uint64_t mask = fault_addr_bitmask(64 - T0SZ_HW, 54);
 		if (!tbi) {
 			mask |= fault_addr_bitmask(56, 63);
 		}
