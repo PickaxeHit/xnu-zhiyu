@@ -169,7 +169,7 @@ virt_crash_log_thread(exception_type_t exception, mach_exception_data_t code, ma
 	if (!virt_crash_log || thread != current_thread() || task == kernel_task) {
 		return;
 	}
-	switch (exception) {
+	switch (exception & ~(EXC_PTRAUTH_BIT | EXC_MAY_BE_UNRECOVERABLE_BIT)) {
 	case EXC_BAD_ACCESS:
 	case EXC_BAD_INSTRUCTION:
 	case EXC_ARITHMETIC:

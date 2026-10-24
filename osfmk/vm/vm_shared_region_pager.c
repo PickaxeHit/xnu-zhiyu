@@ -794,7 +794,12 @@ retry_src_fault:
 					    (vm_offset_t)window_buffer,
 					    (mach_vm_offset_t)(window + slide_start_address),
 					    (uint32_t)(window / slide_info_page_size),
-					    0);
+#if __has_feature(ptrauth_calls)
+					    pager->srp_slide_info->si_ptrauth ? pager->srp_jop_key : 0
+#else /* __has_feature(ptrauth_calls) */
+					    0
+#endif /* __has_feature(ptrauth_calls) */
+					    );
 				}
 				if (kr == KERN_SUCCESS) {
 					bcopy((const char *)window_buffer + (in_range - window), (char *)dst_vaddr, PAGE_SIZE);

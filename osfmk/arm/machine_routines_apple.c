@@ -250,7 +250,11 @@ ml_default_jop_pid(void)
 	vmapple_pac_get_default_keys();
 	return vmapple_default_jop_pid;
 #else
-	return 0;
+	/*
+	 * Without paravirtualized key switching the hardware keys are the same for every process, and the shared-region
+	 * pager signs the cache's pointers only for a nonzero key: nonzero stands for "the user keys are in use".
+	 */
+	return 1;
 #endif /* HAS_PARAVIRTUALIZED_PAC */
 }
 
@@ -264,7 +268,11 @@ ml_non_arm64e_user_jop_pid(void)
 #if HAS_PARAVIRTUALIZED_PAC
 	return generate_jop_key();
 #else
-	return 0;
+	/*
+	 * Keys-off processes (AMFI asks for it, for sh among others) cannot really run without the hardware keys here, as those are
+	 * not switched per process: their cache pointers have to be signed just the same, so the key is nonzero as for any other.
+	 */
+	return 1;
 #endif /* HAS_PARAVIRTUALIZED_PAC */
 }
 #endif /* HAS_APPLE_PAC */
