@@ -203,7 +203,7 @@ virt_crash_log_thread(exception_type_t exception, mach_exception_data_t code, ma
 		{
 			static const unsigned int dump_regs[] = {19, 0};
 			for (unsigned int d = 0; d < 2; d++) {
-				uint64_t address = get_saved_state_reg(state, dump_regs[d]) & 0xfffffffffULL;
+				uint64_t address = get_saved_state_reg(state, dump_regs[d]) & 0x7fffffffffULL;   /* 39-bit user VA, PAC bits above */
 				uint64_t words[8];
 				if (copyin(address, words, sizeof(words)) == 0) {
 					printf("crash: pid %d mem x%u 0x%llx: %llx %llx %llx %llx %llx %llx %llx %llx\n", pid, dump_regs[d],
@@ -222,6 +222,10 @@ virt_crash_log_thread(exception_type_t exception, mach_exception_data_t code, ma
 		printf("crash: pid %d pc in 0x%llx+0x%llx %s\n", pid, (unsigned long long)start, (unsigned long long)size, path);
 		start = virt_region_path(task, get_saved_state_lr(state), path, sizeof(path), &size);
 		printf("crash: pid %d lr in 0x%llx+0x%llx %s\n", pid, (unsigned long long)start, (unsigned long long)size, path);
+		start = virt_region_path(task, get_saved_state_far(state), path, sizeof(path), &size);
+		printf("crash: pid %d far in 0x%llx+0x%llx %s\n", pid, (unsigned long long)start, (unsigned long long)size, path);
+		start = virt_region_path(task, get_saved_state_reg(state, 0) & 0x7fffffffffULL, path, sizeof(path), &size);
+		printf("crash: pid %d x0 in 0x%llx+0x%llx %s\n", pid, (unsigned long long)start, (unsigned long long)size, path);
 	}
 	count = backtrace_user(frames, VIRT_CRASH_FRAMES, NULL, &info);
 	for (unsigned int i = 0; i < count; i += 4) {

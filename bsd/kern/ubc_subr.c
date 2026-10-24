@@ -6036,6 +6036,18 @@ cs_validate_hash(
 #if defined(XNU_NATIVE_CS_HASH_CACHE) && XNU_NATIVE_CS_HASH_CACHE
 			if (PAGE_SHIFT == 12 && blob->csb_hash_pageshift == 14) {
 				vm_size_t index = (vm_size_t)offset >> PAGE_SHIFT;
+				/*
+				 * A 4K page wholly past codeLimit in the last 16K block: the block's hash stops at
+				 * codeLimit, so on 16K pages these bytes are part of a validated, NX page (the
+				 * partial-page case below). Answer them the same, not tainted: dyld reads the code
+				 * signature (past codeLimit) through such pages.
+				 */
+				if (!(offset & PAGE_MASK) && offset >= codeLimit &&
+				    offset < (off_t)(((uint64_t)codeLimit + 16383) & ~16383ULL)) {
+					*bytes_processed = PAGE_SIZE;
+					*tainted = CS_VALIDATE_NX;
+					return TRUE;
+				}
 				if ((offset & PAGE_MASK) || offset >= codeLimit ||
 				    blob->csb_native4k_hashes == NULL ||
 				    index >= blob->csb_native4k_hash_count ||
