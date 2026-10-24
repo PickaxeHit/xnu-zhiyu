@@ -1943,3 +1943,49 @@ IOVnodeGetEntitlement(vnode_t vnode, int64_t off, const char *entitlement)
 	}
 	return value;
 }
+
+#if defined(XNU_OWNER_CACHE_MOUNT) && XNU_OWNER_CACHE_MOUNT
+/*
+ * port: the IOMedia whose UUID property is UUID (an APFS volume), as the device the owner chain mounts: its dev_t and /dev path.
+ * (kern_exec.c native_owner_cache_prepare; the verified block driver provides this in the fork's own builds.)
+ */
+extern "C" int
+native_verified_block_volume_device(const char *uuid, dev_t *device, char *path, size_t length)
+{
+	OSDictionary *match = IOService::serviceMatching("IOMedia");
+	OSDictionary *properties = OSDictionary::withCapacity(1);
+	OSString *value = OSString::withCString(uuid);
+	int found = 0;
+
+	if (match == NULL || properties == NULL || value == NULL) {
+		goto done;
+	}
+	properties->setObject("UUID", value);
+	match->setObject(gIOPropertyMatchKey, properties);
+	{
+		IOService *media = IOService::waitForMatchingService(match, 60ULL * NSEC_PER_SEC);
+		if (media != NULL) {
+			OSString *name = OSDynamicCast(OSString, media->getProperty(kIOBSDNameKey));
+			OSNumber *major = OSDynamicCast(OSNumber, media->getProperty(kIOBSDMajorKey));
+			OSNumber *minor = OSDynamicCast(OSNumber, media->getProperty(kIOBSDMinorKey));
+			if (name != NULL && major != NULL && minor != NULL) {
+				snprintf(path, length, "/dev/%s", name->getCStringNoCopy());
+				*device = makedev(major->unsigned32BitValue(), minor->unsigned32BitValue());
+				found = 1;
+			}
+			media->release();
+		}
+	}
+done:
+	if (value) {
+		value->release();
+	}
+	if (properties) {
+		properties->release();
+	}
+	if (match) {
+		match->release();
+	}
+	return found;
+}
+#endif

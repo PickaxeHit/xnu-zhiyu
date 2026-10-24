@@ -1074,6 +1074,15 @@ bsd_init(void)
 		require_rootauth = TRUE;
 #endif // XNU_TARGET_OS_OSX && defined(__arm64__)
 
+#ifdef BCM2837
+		{
+			/* port: no boot manifest here to authenticate the sealed system volume against; rootauth=0 mounts it unauthenticated (see docs, owner policy) */
+			int rootauth = 1;
+			if (PE_parse_boot_argn("rootauth", &rootauth, sizeof(rootauth)) && rootauth == 0) {
+				require_rootauth = FALSE;
+			}
+		}
+#endif
 		if (require_rootauth) {
 			/* enforce sealedness */
 			int autherr = VNOP_IOCTL(rootvnode, FSIOC_KERNEL_ROOTAUTH, NULL, 0, vfs_context_kernel());

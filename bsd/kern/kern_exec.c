@@ -8122,7 +8122,8 @@ done:
 #endif
 #if defined(XNU_NATIVE_RAM_BLOCK) && XNU_NATIVE_RAM_BLOCK
 #ifndef XNU_OWNER_DATA_VOLUME_UUID
-#error Supply the observed scratch volume UUID for the IOKit backend
+/* the volume of the Data seed (scripts/make-macos-data-seed.sh VOLUME_UUID) */
+#define XNU_OWNER_DATA_VOLUME_UUID "8748FE31-7E7F-4BFA-A7E2-7A4F5E14D0F6"
 #endif
 extern int native_ram_block_volume_seed(const char *, dev_t *, char *, size_t, uint64_t *, uint64_t *, uint8_t *);
 #endif
@@ -8449,6 +8450,9 @@ load_init_program(proc_t p)
 	mach_vm_offset_t scratch_addr = 0;
 	mach_vm_size_t map_page_size = vm_map_page_size(map);
 
+	(void) mach_vm_allocate_kernel(map, &scratch_addr, map_page_size,
+	    VM_MAP_KERNEL_FLAGS_ANYWHERE());
+
 #if DEVELOPMENT || DEBUG
 	user_addr_t init_envp = USER_ADDR_NULL;
 #if defined(XNU_OWNER_CACHE_MOUNT) && XNU_OWNER_CACHE_MOUNT
@@ -8474,8 +8478,6 @@ load_init_program(proc_t p)
 	exec_log_handle = os_log_create("com.apple.xnu.bsd", "exec");
 #endif /* DEVELOPMENT || DEBUG */
 
-	(void) mach_vm_allocate_kernel(map, &scratch_addr, map_page_size,
-	    VM_MAP_KERNEL_FLAGS_ANYWHERE());
 #if CONFIG_MEMORYSTATUS
 	(void) memorystatus_init_at_boot_snapshot();
 #endif /* CONFIG_MEMORYSTATUS */
