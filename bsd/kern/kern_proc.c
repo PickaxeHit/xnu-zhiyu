@@ -5460,8 +5460,16 @@ proc_set_kqworkloop_limits(proc_t p, int soft_limit, int hard_limit)
 	struct filedesc *fdp = &p->p_fd;
 	lck_mtx_lock_spin_always(&fdp->fd_kqhashlock);
 
+#ifdef BCM2837
+	/* port: launchd's kqworkloop limits (opendirectoryd: 3 soft, 10 hard) kill daemons that allocate a normal number of workloops: no limits */
+	(void)soft_limit;
+	(void)hard_limit;
+	fdp->kqwl_dyn_soft_limit = KQWL_LIMIT_SENTINEL;
+	fdp->kqwl_dyn_hard_limit = KQWL_LIMIT_SENTINEL;
+#else
 	fdp->kqwl_dyn_soft_limit = soft_limit;
 	fdp->kqwl_dyn_hard_limit = hard_limit;
+#endif
 	/* Make sure existing limits aren't exceeded already */
 	kqworkloop_check_limit_exceeded(fdp);
 
