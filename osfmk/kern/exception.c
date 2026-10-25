@@ -152,6 +152,20 @@ static TUNABLE(bool, virt_crash_log, "crash-log", false);
 
 #define VIRT_CRASH_FRAMES 48
 
+/* port: where TASK's dyld shared cache is mapped (crash-log and driver backtraces print it to symbolize the frames) */
+static uint64_t
+virt_shared_cache_base(task_t task)
+{
+	vm_shared_region_t shared_region = vm_shared_region_get(task);
+	uint64_t base = 0;
+
+	if (shared_region != NULL) {
+		base = shared_region->sr_base_address + shared_region->sr_first_mapping;
+		vm_shared_region_deallocate(shared_region);
+	}
+	return base;
+}
+
 static void
 virt_crash_log_thread(exception_type_t exception, mach_exception_data_t code, mach_msg_type_number_t codeCnt,
     thread_t thread)
@@ -159,7 +173,6 @@ virt_crash_log_thread(exception_type_t exception, mach_exception_data_t code, ma
 	uintptr_t frames[VIRT_CRASH_FRAMES];
 	struct backtrace_user_info info = BTUINFO_INIT;
 	struct arm_saved_state *state;
-	vm_shared_region_t shared_region;
 	uint64_t cache_base = 0;
 	task_t task = current_task();
 	void *proc = get_bsdtask_info(task);
@@ -181,11 +194,7 @@ virt_crash_log_thread(exception_type_t exception, mach_exception_data_t code, ma
 	default:
 		return;
 	}
-	shared_region = vm_shared_region_get(task);
-	if (shared_region != NULL) {
-		cache_base = shared_region->sr_base_address + shared_region->sr_first_mapping;
-		vm_shared_region_deallocate(shared_region);
-	}
+	cache_base = virt_shared_cache_base(task);
 	state = find_user_regs(thread);
 	printf("crash: pid %d %s exc %d code 0x%llx 0x%llx cache 0x%llx main 0x%llx\n", pid, name, exception,
 	    (unsigned long long)(codeCnt > 0 ? code[0] : 0), (unsigned long long)(codeCnt > 1 ? code[1] : 0),
@@ -234,6 +243,29 @@ virt_crash_log_thread(exception_type_t exception, mach_exception_data_t code, ma
 	}
 	if (info.btui_error != 0) {
 		printf("crash: pid %d backtrace error %d after %u frames\n", pid, info.btui_error, count);
+	}
+}
+
+/* port: the current thread's user frames, after TAG (bring-up diagnostic for drivers: which client call reached them) */
+void
+virt_log_user_backtrace(const char *tag)
+{
+	uintptr_t frames[24];
+	struct backtrace_user_info info = BTUINFO_INIT;
+	task_t task = current_task();
+	void *proc = get_bsdtask_info(task);
+	unsigned int count;
+
+	if (task == kernel_task) {
+		printf("%s: from the kernel\n", tag);
+		return;
+	}
+	count = backtrace_user(frames, 24, NULL, &info);
+	printf("%s: pid %d %s cache 0x%llx main 0x%llx\n", tag, task_pid(task), proc ? proc_name_address(proc) : "?",
+	    (unsigned long long)virt_shared_cache_base(task), (unsigned long long)task->mach_header_vm_address);
+	for (unsigned int i = 0; i < count; i += 4) {
+		printf("%s: #%u 0x%lx 0x%lx 0x%lx 0x%lx\n", tag, i, frames[i], i + 1 < count ? frames[i + 1] : 0,
+		    i + 2 < count ? frames[i + 2] : 0, i + 3 < count ? frames[i + 3] : 0);
 	}
 }
 
@@ -1338,8 +1370,7 @@ virt_abort_log_user(int pid, const char *name)
 {
 	uintptr_t frames[VIRT_CRASH_FRAMES];
 	struct backtrace_user_info info = BTUINFO_INIT;
-	vm_shared_region_t shared_region;
-	uint64_t cache_base = 0;
+	uint64_t cache_base;
 	task_t task = current_task();
 	struct arm_saved_state *state;
 	unsigned int count;
@@ -1347,11 +1378,7 @@ virt_abort_log_user(int pid, const char *name)
 	if (!virt_abort_log || task == kernel_task) {
 		return;
 	}
-	shared_region = vm_shared_region_get(task);
-	if (shared_region != NULL) {
-		cache_base = shared_region->sr_base_address + shared_region->sr_first_mapping;
-		vm_shared_region_deallocate(shared_region);
-	}
+	cache_base = virt_shared_cache_base(task);
 	printf("abort: pid %d %s cache 0x%llx main 0x%llx\n", pid, name, (unsigned long long)cache_base,
 	    (unsigned long long)task->mach_header_vm_address);
 	state = find_user_regs(current_thread());

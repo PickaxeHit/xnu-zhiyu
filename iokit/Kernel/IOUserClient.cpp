@@ -5230,6 +5230,18 @@ is_io_connect_method_var_output
 	return ret;
 }
 
+// Bring-up: a driver's look at an external method's arguments before the user client's dispatch checks them. The input structure
+// lies in the MIG request's io_struct_inband_t, so the hook may rewrite it in place and shrink structureInputSize (DroidVMDisplay
+// converts macOS 27's IOMobileFramebuffer swap record to the one the 26.5 family takes).
+typedef void (*virt_external_method_hook_t)(IOUserClient *client, IOExternalMethodArguments *args);
+static virt_external_method_hook_t virt_external_method_hook;
+
+extern "C" void
+virt_set_external_method_hook(virt_external_method_hook_t hook)
+{
+	virt_external_method_hook = hook;
+}
+
 /* Routine io_user_client_method */
 kern_return_t
 is_io_connect_method
@@ -5308,6 +5320,10 @@ is_io_connect_method
 	args.structureOutputDescriptorSize = ool_output_size
 	    ? ((typeof(args.structureOutputDescriptorSize)) * ool_output_size)
 	    : 0;
+
+	if (virt_external_method_hook && !ool_input) {
+		virt_external_method_hook(client, &args);
+	}
 
 	IOStatisticsClientCall();
 	ret = kIOReturnSuccess;

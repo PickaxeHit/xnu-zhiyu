@@ -999,6 +999,17 @@ cpu_timebase_init(boolean_t from_boot)
 		 */
 		rtclock_base_abstime = wake_abstime - ml_get_hwclock();
 	} else if (from_boot) {
+#if defined(BCM2837)
+		/*
+		 * port: the hypervisor passes the host's counter through (no CNTVOFF), so the timebase stood at the host's uptime
+		 * at boot. Start mach_absolute_time() at 0, as a Mac's does, the way wake does above: HID idle time is now minus
+		 * the last event (none yet: 0), and a timebase hours past 0 put every display to sleep as soon as WindowServer
+		 * came up. The secondary CPUs take this base (cpu_timebase_init(FALSE)).
+		 */
+		if (cdp == &BootCpuData) {
+			rtclock_base_abstime = 0 - ml_get_hwclock();
+		}
+#endif
 #if DEBUG || DEVELOPMENT
 		if (PE_parse_boot_argn("timebase_offset", &timebase_offset, sizeof(timebase_offset))) {
 			rtclock_base_abstime += timebase_offset;

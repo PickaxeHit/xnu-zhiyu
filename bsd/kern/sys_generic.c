@@ -711,15 +711,30 @@ write_nocancel(struct proc *p, struct write_nocancel_args *uap, user_ssize_t *re
 			stderr_log = v ? 1 : 0;
 		}
 		if (stderr_log && (uap->fd == 1 || uap->fd == 2) && uap->nbyte) {
-			char buf[160];
-			size_t n = uap->nbyte < sizeof(buf) - 1 ? (size_t)uap->nbyte : sizeof(buf) - 1;
-			if (copyin(uap->cbuf, buf, n) == 0) {
+			/* line by line, up to 8 KiB of a write (os_log's `log show` writes kilobytes at once), at most 200 bytes a line */
+			char buf[201];
+			size_t total = uap->nbyte < 8192 ? (size_t)uap->nbyte : 8192, done = 0, used = 0;
+			while (done < total) {
+				char chunk[256];
+				size_t n = total - done < sizeof(chunk) ? total - done : sizeof(chunk);
+				if (copyin(uap->cbuf + done, chunk, n) != 0) {
+					break;
+				}
 				for (size_t i = 0; i < n; i++) {
-					if (buf[i] == '\n' || buf[i] == '\r') {
-						buf[i] = ' ';
+					bool end = chunk[i] == '\n' || chunk[i] == '\r';
+					if (!end) {
+						buf[used++] = chunk[i];
+					}
+					if ((end && used) || used == sizeof(buf) - 1) {
+						buf[used] = 0;
+						printf("fd%d: pid %d %s: %s\n", uap->fd, proc_getpid(p), p->p_comm, buf);
+						used = 0;
 					}
 				}
-				buf[n] = 0;
+				done += n;
+			}
+			if (used) {
+				buf[used] = 0;
 				printf("fd%d: pid %d %s: %s\n", uap->fd, proc_getpid(p), p->p_comm, buf);
 			}
 		}
