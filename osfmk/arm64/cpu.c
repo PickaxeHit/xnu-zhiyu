@@ -151,6 +151,27 @@ static uint32_t idle_proximate_timer_wfe = 1;
 static uint32_t idle_proximate_io_wfe_masked = 0;
 #endif
 
+/*
+ * Virtual machine boards: Gunyah traps WFI (the vCPU blocks and the host gets the physical core back) but runs WFE in the
+ * guest. WFE polling in the idle loop therefore spins at 100% on the host while the guest reports itself idle: with a zero
+ * cpu_idle_latency cpu_proximate_timer() holds on almost every idle entry and wfe_to_deadline_or_interrupt(~0ULL) has no
+ * deadline, only the ISR check, to leave. End every idle path in WFI on these boards; idle-wfe=1 restores the polling for
+ * an A/B on hardware that traps WFE.
+ */
+#if defined(ARM64_BOARD_CONFIG_BCM2837)
+#define IDLE_WFE_POLL_DEFAULT 0
+#else
+#define IDLE_WFE_POLL_DEFAULT 1
+#endif
+uint32_t idle_wfe_poll = IDLE_WFE_POLL_DEFAULT;
+
+/* bring-up (pc-sample): the idle loop's WFI and its blocking time, summed over all CPUs */
+uint64_t virt_idle_entries, virt_wfi_entries, virt_wfi_ticks;
+/* bring-up (pc-sample): how each cpu_idle() entry leaves - 0 disallowed, 1 WFE-recommendation, 2 proximate timer, 3 WFI */
+uint64_t virt_idle_exit[4];
+/* bring-up (pc-sample): which of the two idle_disallowed reasons held - 0 idle_enable false, 1 SIGPdisabled */
+uint64_t virt_idle_disallowed[2];
+
 #if __ARM_GLOBAL_SLEEP_BIT__
 volatile boolean_t arm64_stall_sleep = TRUE;
 #endif
@@ -487,11 +508,14 @@ cpu_idle(void)
 
 	if (__improbable((!idle_enable))) {
 		idle_disallowed = true;
+		os_atomic_inc(&virt_idle_disallowed[0], relaxed);
 	} else if (__improbable(cpu_data_ptr->cpu_signal & SIGPdisabled)) {
 		idle_disallowed = true;
+		os_atomic_inc(&virt_idle_disallowed[1], relaxed);
 	}
 
 	if (__improbable(idle_disallowed)) {
+		os_atomic_inc(&virt_idle_exit[0], relaxed);
 		Idle_load_context();
 	}
 
@@ -526,7 +550,7 @@ cpu_idle(void)
 		processor->next_idle_short_wfe_deadline = UINT64_MAX;
 	}
 
-	if (wfe_timeout != 0) {
+	if (wfe_timeout != 0 && idle_wfe_poll) {
 		uint64_t wfe_deadline = ctime_for_deadline + wfe_timeout;
 		/* Poll issuing event-bounded WFEs until an interrupt
 		 * arrives or the WFE recommendation expires
@@ -541,12 +565,13 @@ cpu_idle(void)
 			 * reevaluate scheduler rebalance.
 			 * Back to machine_idle()
 			 */
+			os_atomic_inc(&virt_idle_exit[1], relaxed);
 			Idle_load_context();
 		}
 	}
 
 	if (__improbable(cpu_proximate_timer())) {
-		if (idle_proximate_timer_wfe == 1) {
+		if (idle_wfe_poll && idle_proximate_timer_wfe == 1) {
 			/* Poll issuing WFEs until the expected
 			 * timer FIQ arrives.
 			 */
@@ -555,8 +580,12 @@ cpu_idle(void)
 			KDBG(CPUPM_IDLE_TIMER_WFE | DBG_FUNC_END, ipending, cpu_data_ptr->wfe_count, ~0ULL);
 			assert(ipending == true);
 		}
-		/* Back to machine_idle() */
-		Idle_load_context();
+		if (idle_wfe_poll) {
+			/* Back to machine_idle() */
+			os_atomic_inc(&virt_idle_exit[2], relaxed);
+			Idle_load_context();
+		}
+		/* else: the timer is the reason to idle, and WFI waits for it (and for any interrupt) blocked */
 	}
 
 	lastPop = cpu_data_ptr->rtcPop;
@@ -608,11 +637,21 @@ cpu_idle(void)
 		typhoon_prepare_for_wfi();
 #endif
 		__builtin_arm_dsb(DSB_SY);
+		{
+			/* bring-up (pc-sample): how long WFI actually blocks and how often the idle loop reaches it. A WFI that returns
+			 * at once on a vCPU that reports itself idle means the hypervisor does not block the vCPU in it. */
+			extern uint64_t virt_idle_entries, virt_wfi_ticks, virt_wfi_entries;
+			uint64_t before = mach_absolute_time();
+			os_atomic_inc(&virt_wfi_entries, relaxed);
+			os_atomic_inc(&virt_idle_entries, relaxed);
+			os_atomic_inc(&virt_idle_exit[3], relaxed);
 #if HAS_RETENTION_STATE
-		arm64_retention_wfi();
+			arm64_retention_wfi();
 #else
-		__builtin_arm_wfi();
+			__builtin_arm_wfi();
 #endif
+			os_atomic_add(&virt_wfi_ticks, mach_absolute_time() - before, relaxed);
+		}
 
 #if defined(APPLETYPHOON)
 		// <rdar://problem/15827409> CPU1 Stuck in WFIWT Because of MMU Prefetch
@@ -1204,6 +1243,10 @@ cpu_machine_idle_init(boolean_t from_boot)
 			idle_proximate_io_wfe_unmasked = ((wfe_mode & 4) == 4);
 		}
 #endif
+		uint32_t idle_wfe = 0;
+		if (PE_parse_boot_argn("idle-wfe", &idle_wfe, sizeof(idle_wfe))) {
+			idle_wfe_poll = idle_wfe != 0;
+		}
 
 		// bits 7..0 give the wfi type
 		switch (wfi & 0xff) {

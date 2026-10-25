@@ -600,6 +600,25 @@ virt_pc_report(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 	printf(")\n");
 	printf("pc-sample: last past queue head: func 0x%llx soft %lld hard %lld (ticks from now)\n", virt_timer_past_head[0],
 	    (long long)virt_timer_past_head[1], (long long)virt_timer_past_head[2]);
+	{
+		/* the idle loop's WFI: entries and the time they actually blocked (0 ticks each = the vCPU is not blocked in WFI) */
+		extern uint64_t virt_idle_entries, virt_wfi_entries, virt_wfi_ticks, virt_idle_exit[4];
+		uint64_t entries = virt_wfi_entries, ticks = virt_wfi_ticks;
+		printf("pc-sample: idle loop %llu entries, %llu WFI, %llu ticks blocked (%llu per WFI)\n",
+		    (unsigned long long)virt_idle_entries, (unsigned long long)entries, (unsigned long long)ticks,
+		    (unsigned long long)(entries ? ticks / entries : 0));
+		printf("pc-sample: idle exits: disallowed %llu wfe-rec %llu prox-timer %llu wfi %llu\n",
+		    (unsigned long long)virt_idle_exit[0], (unsigned long long)virt_idle_exit[1],
+		    (unsigned long long)virt_idle_exit[2], (unsigned long long)virt_idle_exit[3]);
+		extern uint64_t virt_idle_disallowed[2];
+		printf("pc-sample: idle disallowed: idle_enable false %llu, SIGPdisabled %llu\n",
+		    (unsigned long long)virt_idle_disallowed[0], (unsigned long long)virt_idle_disallowed[1]);
+		virt_idle_disallowed[0] = virt_idle_disallowed[1] = 0;
+		virt_idle_entries = virt_wfi_entries = virt_wfi_ticks = 0;
+		for (unsigned int i = 0; i < 4; i++) {
+			virt_idle_exit[i] = 0;
+		}
+	}
 	/* the short waits' stacks: their tasks are named with the sampled ones */
 	struct virt_wait_stack waits[VIRT_WAIT_STACKS];
 	spl_t s = splsched();

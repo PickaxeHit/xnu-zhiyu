@@ -333,13 +333,14 @@ ml_cpu_signal_retract(unsigned int cpu_mpidr __unused)
 }
 
 extern uint32_t idle_proximate_io_wfe_unmasked;
+extern uint32_t idle_wfe_poll;   /* osfmk/arm64/cpu.c: WFE polling in the idle loop (off on the virtual machine boards) */
 
 #define CPUPM_IDLE_WFE 0x5310300
 static bool
 wfe_process_recommendation(void)
 {
 	bool ipending = false;
-	if (__probable(idle_proximate_io_wfe_unmasked == 1)) {
+	if (__probable(idle_proximate_io_wfe_unmasked == 1) && idle_wfe_poll) {
 		/* Check for an active perf. controller generated
 		 * WFE recommendation for this cluster.
 		 */
