@@ -587,6 +587,14 @@ hw_lck_ticket_contended(
 	return HW_LOCK_ACQUIRED;
 }
 
+/* bring-up (boot-arg pc-sample, osfmk/kern/exception.c): samples spinning here are charged to their callers */
+uintptr_t virt_ticket_contended_start(void);
+uintptr_t
+virt_ticket_contended_start(void)
+{
+	return (uintptr_t)&hw_lck_ticket_contended;
+}
+
 static void __attribute__((noinline))
 lck_ticket_contended(lck_ticket_t *tlock, uint8_t mt, thread_t cthread
     LCK_GRP_ARG(lck_grp_t *grp))

@@ -1394,6 +1394,11 @@ waitq_assert_wait64_locked(waitq_t waitq,
 
 		if (deadline != 0) {
 			bool was_active;
+			extern uint64_t virt_wait_short_abs;   /* bring-up (boot-arg pc-sample): who waits with a deadline already past */
+			if (__improbable(virt_wait_short_abs != 0 && deadline < mach_absolute_time() + virt_wait_short_abs)) {
+				extern void virt_note_short_wait(void);
+				virt_note_short_wait();
+			}
 
 			was_active = timer_call_enter_with_leeway(thread->wait_timer,
 			    NULL,

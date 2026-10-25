@@ -370,6 +370,10 @@ rtclock_intr(__unused unsigned int is_user_context)
 		    user_mode ? pc : VM_KERNEL_UNSLIDE(pc), user_mode);
 	}
 
+	/* bring-up profiling (boot-arg pc-sample, osfmk/kern/exception.c) */
+	extern void virt_pc_sample(uint64_t pc, uint64_t fp, unsigned int user_mode, uint32_t decrementer, bool due);
+	virt_pc_sample(pc, regs ? get_saved_state_fp(regs) : 0, user_mode, cdp->cpu_decrementer, abstime >= cdp->rtcPop);
+
 	/* call the generic etimer */
 	timer_intr(user_mode, pc);
 }

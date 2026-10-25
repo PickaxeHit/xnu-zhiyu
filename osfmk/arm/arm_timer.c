@@ -173,6 +173,32 @@ timer_resync_deadlines(void)
 		deadline = run_deadline;
 	}
 
+	/* bring-up (boot-arg pc-sample): which source picks a deadline already past (0 the timer queue, 1 the idle timer, 2 a running
+	 * timer, 3 + i running timer i) */
+	if (deadline > 0 && deadline != EndOfAllTime && deadline <= mach_absolute_time()) {
+		extern uint32_t virt_timer_past[3 + RUNNING_TIMER_MAX];
+		processor_t processor = PERCPU_GET_RELATIVE(processor, cpu_data, cpu_data_ptr);
+		unsigned int source = deadline == run_deadline ? 2 : deadline == cpu_data_ptr->idle_timer_deadline ? 1 : 0;
+		os_atomic_inc(&virt_timer_past[source], relaxed);
+		if (source == 0) {
+			extern uint64_t virt_timer_past_head[3];   /* the queue's earliest call: function, soft and hard deadline - now */
+			timer_call_t head = priority_queue_min(&mytimer->queue.mpq_pqhead, struct timer_call, tc_pqlink);
+			if (head != NULL) {
+				uint64_t now = mach_absolute_time();
+				virt_timer_past_head[0] = VM_KERNEL_STRIP_PTR((uint64_t)head->tc_func);
+				virt_timer_past_head[1] = head->tc_soft_deadline - now;
+				virt_timer_past_head[2] = head->tc_pqlink.deadline - now;
+			}
+		}
+		if (source == 2) {
+			for (int i = 0; i < RUNNING_TIMER_MAX; i++) {
+				if (processor->running_timers[i].tc_pqlink.deadline == deadline) {
+					os_atomic_inc(&virt_timer_past[3 + i], relaxed);
+				}
+			}
+		}
+	}
+
 	if ((deadline == EndOfAllTime)
 	    || ((deadline > 0) && (cpu_data_ptr->rtcPop != deadline))) {
 		int             decr;
