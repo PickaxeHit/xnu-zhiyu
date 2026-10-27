@@ -1681,6 +1681,10 @@ ml_processor_register(ml_processor_info_t *in_processor_info,
 	this_cpu_datap->cpu_regmap_paddr = in_processor_info->regmap_paddr;
 	this_cpu_datap->cpu_phys_id = in_processor_info->phys_id;
 
+#if defined(ARM64_BOARD_CONFIG_BCM2837) && __AMP__
+	/* The virtual board's CPU driver registers every CPU with the boot CPU's cluster type; the device tree's is the CPU's own. */
+	in_processor_info->cluster_type = topology_info.cpus[in_processor_info->log_id].cluster_type;
+#endif
 	this_cpu_datap->cpu_cluster_type = in_processor_info->cluster_type;
 	this_cpu_datap->cpu_cluster_id = in_processor_info->cluster_id;
 	this_cpu_datap->cpu_l2_id = in_processor_info->l2_cache_id;

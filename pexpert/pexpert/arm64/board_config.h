@@ -309,7 +309,15 @@
 
 #define MAX_L2_CLINE                   6
 #define MAX_CPUS                       8 /* SM8550 (sheng) and SM8350 (zeta) have eight cores */
-#define MAX_CPU_CLUSTERS               1
+/*
+ * Two clusters: the device tree's cpus carry cluster-type 'E' or 'P' from the host's cpu capacities (make-droidvm-adt.py; all
+ * 'P' when the host gives every vCPU the same). The AMP scheduler (sched_amp, not Edge: Edge places threads by CLPC's thread group
+ * recommendations, and without CLPC every thread prefers the boot cluster) puts user threads above utility priority on P cores and
+ * background, utility and kernel threads on E cores, spilling to E cores when the P cores are loaded.
+ */
+#define MAX_CPU_CLUSTERS               2
+#define __ARM_AMP__                    1
+#define CONFIG_SCHED_EDGE_OPT_OUT      1
 
 #define NO_XNU_PLATFORM_ERROR_HANDLER  1
 #define CORE_NCTRS                     8 /* Placeholder; KPC is not enabled for this target */

@@ -712,6 +712,10 @@ sched_amp_cpu_init_completed(void)
 		/* If number of cpus booted is restricted, these asserts may not be true */
 		return;
 	}
+	if (ecore_set == NULL || pcore_set == NULL) {
+		/* One type of core only (a virtual machine whose host gave every vCPU the same capacity) */
+		return;
+	}
 
 	assert(pset_array[0] != NULL);
 	assert(pset_array[1] != NULL);
