@@ -4887,6 +4887,8 @@ again:
 	return error;
 }
 
+uint32_t virt_union_visflags(mount_t mp);
+
 /*
  * Do a sysctl by fsid.
  */
@@ -5039,7 +5041,7 @@ sysctl_vfs_ctlbyfsid(__unused struct sysctl_oid *oidp, void *arg1, int arg2,
 			struct user64_statfs *sfs = &sfsbuf->osfs64;
 
 			bzero(sfs, sizeof(*sfs));
-			sfs->f_flags = mp->mnt_flag & MNT_VISFLAGMASK;
+			sfs->f_flags = virt_union_visflags(mp);
 			sfs->f_type = (short)mp->mnt_vtable->vfc_typenum;
 			sfs->f_bsize = (user64_long_t)sp->f_bsize;
 			sfs->f_iosize = (user64_long_t)sp->f_iosize;
@@ -5060,7 +5062,7 @@ sysctl_vfs_ctlbyfsid(__unused struct sysctl_oid *oidp, void *arg1, int arg2,
 			long temp;
 
 			bzero(sfs, sizeof(*sfs));
-			sfs->f_flags = mp->mnt_flag & MNT_VISFLAGMASK;
+			sfs->f_flags = virt_union_visflags(mp);
 			sfs->f_type = (short)mp->mnt_vtable->vfc_typenum;
 
 			/*
@@ -13534,4 +13536,23 @@ virt_union_top(mount_t mp)
 		vnode_put(rvp);
 	}
 	return top;
+}
+
+/*
+ * The statfs flags of mp (boot-arg union-hide-lower=1): the mount over the root volume's root vnode stands in for the root volume, so
+ * it reports MNT_ROOTFS too. fseventsd makes its global disk logger only on the volume whose f_flags has it; without one it never
+ * finishes starting, and every FSEvents client (syspolicyd, so authd and loginwindow's first-session cleanup) waits minutes on it.
+ */
+uint32_t
+virt_union_visflags(mount_t mp)
+{
+	uint32_t enabled = 0;
+	uint32_t flags = mp->mnt_flag & MNT_VISFLAGMASK;
+	vnode_t covered = mp->mnt_vnodecovered;
+
+	if (covered != NULLVP && (covered->v_flag & VROOT) && covered->v_mount != NULL && (covered->v_mount->mnt_flag & MNT_ROOTFS) &&
+	    PE_parse_boot_argn("union-hide-lower", &enabled, sizeof(enabled)) && enabled) {
+		flags |= MNT_ROOTFS;
+	}
+	return flags;
 }
