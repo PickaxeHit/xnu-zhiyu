@@ -1698,7 +1698,13 @@ unionlookup:
 	if (error) {
 lookup_error:
 #if CONFIG_UNION_MOUNTS
-		if ((error == ENOENT) &&
+		/*
+		 * A name missing from a read-only union layer is looked up in the covered one for a create too (EJUSTRETURN: the
+		 * layer would let it be created but cannot): the owner chain's SystemOS volume over the OS volume at "/" otherwise
+		 * fails mkdir("/dev") with EROFS instead of EEXIST, and xpcproxy's mkpath_np of a job's StandardErrorPath
+		 * directory (kernelmanagerd's /dev/console) with it, so kernelmanagerd never runs.
+		 */
+		if ((error == ENOENT || (error == EJUSTRETURN && dp->v_mount != NULL && vfs_isrdonly(dp->v_mount))) &&
 		    (dp->v_mount != NULL) &&
 		    (dp->v_mount->mnt_flag & MNT_UNION) &&
 		    !(ndp->ni_flag & NAMEI_NOUNION)) {
