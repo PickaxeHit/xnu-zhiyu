@@ -1387,9 +1387,15 @@ panic_stackshot_release_lock(void)
 	DebuggerUnlock();
 }
 
+/* k27 diagnostics: panic-spin=1 keeps the panicked VM as it is (no restart) so the panic region can be read from the host */
+static TUNABLE(bool, virt_panic_spin, "panic-spin", false);
+
 static void
 kdp_machine_reboot_type(unsigned int type, uint64_t debugger_flags)
 {
+	if (virt_panic_spin && type == kPEPanicRestartCPU) {
+		panic_spin_forever();
+	}
 	if ((type == kPEPanicRestartCPU) && (debugger_flags & DEBUGGER_OPTION_SKIP_PANICEND_CALLOUTS)) {
 		PEHaltRestart(kPEPanicRestartCPUNoCallouts);
 	} else {
