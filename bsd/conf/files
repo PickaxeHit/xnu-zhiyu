@@ -433,6 +433,7 @@ bsd/kern/kpi_mbuf.c			optional sockets bound-checks
 bsd/kern/kern_sfi.c			standard
 bsd/kern/kern_time.c			standard
 bsd/kern/kern_trustcache.c  standard
+bsd/kern/k27_compat.c			standard
 bsd/kern/kern_codesigning.c standard
 bsd/kern/code_signing/txm.c standard
 bsd/kern/code_signing/ppl.c standard
