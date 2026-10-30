@@ -1156,6 +1156,24 @@ lookup_handle_found_vnode(struct nameidata *ndp, struct componentname *cnp, int 
 		lookup_consider_update_cache(ndp->ni_dvp, dp, cnp, nc_generation);
 	}
 
+#if CONFIG_FIRMLINKS
+	/*
+	 * A firmlink source found by the filesystem (a name cache hit has already switched): on macOS APFS returns the target,
+	 * here (k27, kern_exec.c native_owner_firmlinks: the SystemOS volume's /Library, /Users, ... into the Data volume) the
+	 * source is a plain directory of the read-only union root, so switch to the target as cache_lookup_path does. Not for
+	 * the last component of a delete or rename, which works on the name in its directory.
+	 */
+	if (dp->v_fmlink && dp->v_type == VDIR && !(cnp->cn_flags & CN_FIRMLINK_NOFOLLOW) &&
+	    !((cnp->cn_flags & ISLASTCN) && (cnp->cn_nameiop == DELETE || cnp->cn_nameiop == RENAME))) {
+		vnode_t target = NULLVP;
+		if (vnode_getfirmlink(dp, &target) == 0) {
+			vnode_put(dp);
+			dp = ndp->ni_vp = target;
+			ndp->ni_flag |= NAMEI_FIRMLINK_FOLLOWED;
+		}
+	}
+#endif /* CONFIG_FIRMLINKS */
+
 	/*
 	 * Check to see if the vnode has been mounted on...
 	 * if so find the root of the mounted file system.
@@ -1576,6 +1594,24 @@ dirloop:
 				}
 			}
 		}
+
+#if CONFIG_FIRMLINKS
+		/* ".." of a firmlink target is the source's parent (cache_lookup_path does the same on a name cache hit). */
+		if ((dp->v_flag & VFMLINKTARGET) && dp->v_fmlink && !(cnp->cn_flags & CN_FIRMLINK_NOFOLLOW)) {
+			tdp = dp;
+			dp = tdp->v_fmlink;
+			if (vnode_getwithref(dp)) {
+				vnode_put(tdp);
+				dp = NULLVP;
+				error = ENOENT;
+				goto bad;
+			}
+			vnode_put(tdp);
+			ndp->ni_dvp = dp;
+			dp_authorized = 0;
+			ndp->ni_flag |= NAMEI_FIRMLINK_FOLLOWED;
+		}
+#endif /* CONFIG_FIRMLINKS */
 
 		for (;;) {
 			if (dp == ndp->ni_rootdir || dp == rootvnode) {

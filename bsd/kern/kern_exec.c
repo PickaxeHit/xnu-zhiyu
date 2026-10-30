@@ -8130,7 +8130,7 @@ native_owner_cache_prepare(proc_t p, user_addr_t scratch, user_addr_t *envp)
 	native_owner_cache_readonly = readonly;
 	native_owner_cache_actual_mount_flags = vfs_flags(cache_mount);
 	native_owner_cache_current_root = (uintptr_t)rootvnode;
-	int native_union = (vfs_flags(cache_mount) & MNT_UNION) &&
+	int native_union = (cache_mount->mnt_flag & MNT_UNION) &&   /* vfs_flags hides it on this mount (kpi_vfs.c) */
 	    vnode_mountedhere(original_os_root) == cache_mount && rootvnode == mounted_root;
 	native_owner_cache_native_union = native_union;
 	cache_authorized = readonly && actual == selected &&
@@ -8294,6 +8294,53 @@ native_staged_apps_prepare(proc_t p, user_addr_t scratch)
 	    "/Applications/Weather.app/Info.plist", &native_staged_apps_stage, &native_staged_apps_status);
 }
 
+/* k27 (k27-firmlinks, default on): macOS's writable root entries are firmlinks of the System volume into the Data volume; here the
+ * SystemOS volume (scripts/make-macos-systemos.sh) has empty directories for them and the Data volume at /private/var keeps them under
+ * .data. Set as firmlinks after the Data mount: a lookup goes on in the target (vfs_lookup.c), a path reads back with the source's,
+ * and the entries stay directories (macOS 27's Sandbox profiles allow the ancestors of their paths as directories). A source that is
+ * no directory (an older SystemOS disk with symbolic links) is left alone. native_owner_firmlinks has a bit per entry set. */
+static TUNABLE(bool, k27_firmlinks, "k27-firmlinks", true);
+volatile uint32_t native_owner_firmlinks = 0;
+static void
+native_owner_firmlinks_prepare(void)
+{
+	static const char *const links[][2] = {
+		{"/Applications", "/private/var/.data/Applications"},
+		{"/Library", "/private/var/.data/Library"},
+		{"/Users", "/private/var/.data/Users"},
+		{"/Volumes", "/private/var/.data/Volumes"},
+		{"/cores", "/private/var/.data/cores"},
+		{"/opt", "/private/var/.data/opt"},
+		{"/usr/local", "/private/var/.data/usr/local"},
+		{"/System/Library/Caches", "/private/var/.data/System/Library/Caches"},
+		{"/System/Volumes/Hardware", "/private/var/.data/System/Volumes/Hardware"},
+		{"/private/etc", "/private/var/.data/private/etc"},
+		{"/private/tmp", "/private/var/tmp"},
+	};
+	if (!k27_firmlinks) {
+		return;
+	}
+	for (unsigned i = 0; i < sizeof(links) / sizeof(links[0]); i++) {
+		vnode_t source = NULLVP, target = NULLVP;
+		int error = vnode_lookup(links[i][0], 0, &source, vfs_context_current());
+		if (!error) {
+			error = vnode_vtype(source) == VDIR ? vnode_lookup(links[i][1], 0, &target, vfs_context_current()) : ENOTDIR;
+		}
+		if (!error) {
+			error = vnode_vtype(target) == VDIR && vnode_mount(target) != vnode_mount(source) ? 0 : ENOTDIR;
+		}
+		if (!error) {
+			error = vnode_setasfirmlink(source, target);
+		}
+		if (!error) {
+			native_owner_firmlinks |= 1u << i;
+		}
+		printf("k27: firmlink %s -> %s: %d\n", links[i][0], links[i][1], error);
+		if (target) vnode_put(target);
+		if (source) vnode_put(source);
+	}
+}
+
 static int
 native_owner_data_prepare(proc_t p, user_addr_t scratch)
 {
@@ -8354,6 +8401,7 @@ native_owner_data_prepare(proc_t p, user_addr_t scratch)
 	if (actual != device || (vfs_flags(data_mount) & MNT_RDONLY) ||
 	    strcmp(vfs_statfs(data_mount)->f_fstypename, "apfs")) error = EINVAL;
 	if (!error) native_owner_data_stage = 4;
+	if (!error) native_owner_firmlinks_prepare();
 	if (!error) native_gpu_addon_prepare(p, scratch);
 done:
 	if (data_root) vnode_put(data_root);
