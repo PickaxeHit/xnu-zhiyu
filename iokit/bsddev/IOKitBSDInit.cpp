@@ -607,7 +607,14 @@ native_owner_publish_boot_manifest(dev_t rootDevice, const char *rootUUID,
 	SHA384_Final(digest, &context);
 	IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
 	if (!chosen) { native_owner_boot_manifest_status = 2; return 0; }
-	// Never replace an existing firmware/Apple identity with an owner identity.
+	// Never replace an existing firmware/Apple identity with an owner identity. k27: except the all-zero placeholder that
+	// run-macos-vm.py (MACOS_BOOT_MANIFEST_HASH=1) puts there so that macOS 27's Image4 kext can initialize its magazine.
+	OSData *existing = OSDynamicCast(OSData, chosen->getProperty("boot-manifest-hash"));
+	static const uint8_t placeholder[48] = {};
+	if (existing && existing->getLength() == sizeof(placeholder) &&
+	    !memcmp(existing->getBytesNoCopy(), placeholder, sizeof(placeholder)) && !chosen->getProperty("owner-boot-manifest-domain")) {
+		chosen->removeProperty("boot-manifest-hash");
+	}
 	if (chosen->getProperty("boot-manifest-hash") || chosen->getProperty("owner-boot-manifest-domain")) {
 		chosen->release();
 		native_owner_boot_manifest_status = 3;
