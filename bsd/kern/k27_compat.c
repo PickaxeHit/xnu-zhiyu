@@ -187,3 +187,18 @@ image4_v2_load_local_policy(const void *a, const void *b)
 {
 	return (a && b) ? 8 : 3;
 }
+
+/*
+ * IOService::CallPlatformFunction(OSString *, bool, OSDictionary *, OSDictionary **, OSDispatchMethod), the DriverKit method 27 added
+ * to IOService (iig): 27's AppleARMPlatform keeps a pointer to it in its dispatch data. This kernel's IOService.iig has no such
+ * method, so nothing dispatches to it; unsupported if anything does.
+ */
+int k27_IOService_CallPlatformFunction(void *self, void *name, bool wait, void *in, void **out, void *supermethod)
+__asm__("__ZN9IOService20CallPlatformFunctionEP8OSStringbP12OSDictionaryPS3_PFiP15OSMetaClassBase5IORPCE");
+
+int
+k27_IOService_CallPlatformFunction(__unused void *self, __unused void *name, __unused bool wait, __unused void *in,
+    __unused void **out, __unused void *supermethod)
+{
+	return (int)0xe00002c7;   /* kIOReturnUnsupported */
+}
