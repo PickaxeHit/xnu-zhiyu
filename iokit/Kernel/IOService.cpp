@@ -6785,6 +6785,16 @@ IOService::waitForMatchingServiceWithToken( OSDictionary * matching,
 		if (!notify) {
 			break;
 		}
+#if defined(BCM2837)
+		{
+			/* which half of a resource wait fails: IOResources not (yet) matched, or the resource not published */
+			OSString * key = OSDynamicCast(OSString, matching->getObject(gIOResourceMatchKey));
+			if (key && gIOResources) {
+				IOLog("iokit: wait resource %s state 0x%x/0x%x published %d\n", key->getCStringNoCopy(),
+				    gIOResources->__state[0], gIOResources->__state[1], gIOResources->getProperty(key) != NULL);
+			}
+		}
+#endif
 		if (UINT64_MAX != timeout) {
 			AbsoluteTime deadline;
 			nanoseconds_to_absolutetime(timeout, &deadline);
