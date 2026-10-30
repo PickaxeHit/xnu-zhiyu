@@ -4458,7 +4458,8 @@ typedef int mpo_vnode_check_lookup_preflight_t(
 	struct vnode *dvp,
 	struct label *dlabel,
 	const char *path,
-	size_t pathlen
+	size_t pathlen,
+	int flags       /* k27: macOS 27 adds this (lookup flags, bits 0-4 read by its Sandbox); the PAC type discriminator follows it */
 	);
 
 /**
