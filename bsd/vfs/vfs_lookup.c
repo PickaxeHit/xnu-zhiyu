@@ -1899,7 +1899,25 @@ lookup_traverse_union(vnode_t dvp, vnode_t *new_dvp, vfs_context_t ctx)
 	NDINIT(&nd, LOOKUP, OP_LOOKUP, USEDVP, UIO_SYSSPACE, CAST_USER_ADDR_T(pp), ctx);
 	nd.ni_dvp = dvp->v_mount->mnt_vnodecovered;
 	error = namei(&nd);
-	if (error == 0) {
+	if (error == 0 && nd.ni_vp->v_mount == dvp->v_mount) {
+		/*
+		 * The path in the covered mount led back into this one (the owner chain's SystemOS volume over the OS volume at "/":
+		 * the OS volume's /System/Cryptexes/App links to /System/Volumes/Preboot/Cryptexes/App, which only the SystemOS volume
+		 * has), so there is no underlying directory: a readdir that went on with this vnode would read the same directory again
+		 * from offset 0 forever (Safari's CFBundle scan of its own bundle never returned), as a lookup would retry it.
+		 */
+		vnode_put(nd.ni_vp);
+		error = ENOENT;
+	} else if (error == 0 && nd.ni_vp->v_type != VDIR) {
+		/*
+		 * The covered mount has no directory there, only a symbolic link: the OS volume's
+		 * /System/Library/PrivateFrameworks/Safari.framework links to /System/Cryptexes/OS/..., a directory of the SystemOS
+		 * volume. getdirentries64 then failed with EINVAL after the upper entries, so CFBundle could not create the bundle
+		 * (bundleWithIdentifier: nil, Safari crashed at launch) and lookups below it failed with ENOTDIR.
+		 */
+		vnode_put(nd.ni_vp);
+		error = ENOENT;
+	} else if (error == 0) {
 		*new_dvp = nd.ni_vp;
 	}
 	nameidone(&nd);

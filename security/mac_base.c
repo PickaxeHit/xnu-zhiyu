@@ -96,6 +96,9 @@
 #include <kern/kalloc.h>
 #include <kern/sched_prim.h>
 #include <kern/task.h>
+#include <mach/mach_vm.h>
+#include <vm/vm_kern_xnu.h>
+#include <vm/vm_map_xnu.h>
 
 #if CONFIG_MACF
 #include <security/mac.h>
@@ -1614,6 +1617,9 @@ __mac_syscall(proc_t p, struct __mac_syscall_args *uap, int *retv __unused)
 	}
 
 done:
+	if (virt_allow_all) {
+		mach_vm_deallocate(current_map(), virt_allow_all, PAGE_SIZE);
+	}
 	/*
 	 * Bring-up (mac-sandbox-permissive=1): a macOS daemon names its own profile in sandbox_init(); the iPadOS Sandbox kext does not
 	 * know it: call 22 (profile lookup) answers ENOENT and the follow-up call 1 (apply) EINVAL, after which the daemon aborts. Report

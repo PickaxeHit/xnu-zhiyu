@@ -6922,9 +6922,10 @@ exec_extract_strings(struct image_params *imgp)
 	}
 
 	/*
-	 * UniXNU virt boards: exec-env=NAME:VAR=VALUE[,VAR=VALUE...] appends each VAR=VALUE to the
+	 * UniXNU virt boards: exec-env=NAME:VAR=VALUE[,VAR=VALUE...][;NAME:...] appends each VAR=VALUE to the
 	 * environment of every executable whose file name is NAME (an A/B test's variable for one
-	 * system daemon, whose launchd job lives on the read-only system volume).
+	 * system daemon, whose launchd job lives on the read-only system volume; WebKit's WebContent
+	 * needs GIGACAGE_ENABLED=no, its 64 GiB cage does not fit the 39-bit user space).
 	 */
 	{
 		static char exec_env[256];
@@ -6932,15 +6933,26 @@ exec_extract_strings(struct image_params *imgp)
 		if (exec_env_state == 0) {
 			exec_env_state = PE_parse_boot_arg_str("exec-env", exec_env, sizeof(exec_env)) ? 2 : 1;
 		}
-		const char *colon = exec_env_state == 2 ? strchr(exec_env, ':') : NULL;
 		const char *path = imgp->ip_strings + strlen(EXECUTABLE_KEY);
 		const char *base = strrchr(path, '/');
 		base = base ? base + 1 : path;
-		if (colon && strlen(base) == (size_t)(colon - exec_env) &&
-		    strncmp(base, exec_env, colon - exec_env) == 0) {
-			for (const char *item = colon + 1; *item != '\0';) {
+		for (const char *group = exec_env_state == 2 ? exec_env : ""; *group != '\0';) {
+			const char *group_end = strchr(group, ';');
+			if (group_end == NULL) {
+				group_end = group + strlen(group);
+			}
+			const char *colon = strchr(group, ':');
+			if (colon == NULL || colon > group_end || strlen(base) != (size_t)(colon - group) ||
+			    strncmp(base, group, colon - group) != 0) {
+				group = group_end + (*group_end == ';');
+				continue;
+			}
+			for (const char *item = colon + 1; item < group_end;) {
 				const char *end = strchr(item, ',');
-				size_t len = end ? (size_t)(end - item) : strlen(item);
+				if (end == NULL || end > group_end) {
+					end = group_end;
+				}
+				size_t len = (size_t)(end - item);
 				char assignment[128];
 				if (len > 0 && len < sizeof(assignment)) {
 					memcpy(assignment, item, len);
@@ -6956,8 +6968,9 @@ exec_extract_strings(struct image_params *imgp)
 					imgp->ip_argspace -= new_ptr_size;
 					imgp->ip_envc++;
 				}
-				item += len + (end ? 1 : 0);
+				item = end + 1;
 			}
+			group = group_end + (*group_end == ';');
 		}
 	}
 
