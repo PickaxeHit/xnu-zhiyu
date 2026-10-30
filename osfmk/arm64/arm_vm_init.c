@@ -313,6 +313,14 @@ SECURITY_READ_ONLY_LATE(static unsigned long) segSizeKCDATA;
 SECURITY_READ_ONLY_LATE(static boolean_t) use_contiguous_hint = TRUE;
 
 SECURITY_READ_ONLY_LATE(int) PAGE_SHIFT_CONST;
+#if defined(BCM2837)
+/*
+ * What macOS 27's AMFI reads as PAGE_SHIFT_CONST (k27/kc-build27.py binds its one reference here): CoreEntitlements'
+ * CEElementIterate fails when (sp & ~(-1 << PAGE_SHIFT_CONST)) < 0x80, which on a call chain of fixed depth over a page aligned
+ * kernel stack is a fixed outcome, and our frames put every spawn's entitlement dictionary copy there. 31: the low 31 bits of sp.
+ */
+__attribute__((used)) const int k27_amfi_page_shift = 31;
+#endif
 
 SECURITY_READ_ONLY_LATE(vm_offset_t) end_kern;
 SECURITY_READ_ONLY_LATE(vm_offset_t) etext;
