@@ -182,6 +182,14 @@ typedef TCReturn_t (*query_t)(
 	TrustCacheQueryToken_t *queryToken
 	);
 
+typedef TCReturn_t (*queryWithLength_t)(
+	const TrustCacheRuntime_t *runtime,
+	TCQueryType_t queryType,
+	const uint8_t *CDHash,
+	size_t CDHashLength,
+	TrustCacheQueryToken_t *queryToken
+	);
+
 typedef TCReturn_t (*getModule_t)(
 	const TrustCache_t *trustCache,
 	const uint8_t **moduleAddrRet,
@@ -247,6 +255,10 @@ typedef struct _TrustCacheInterface {
 	extractModule_t extractModule;
 	getModule_t getModule;
 	getUUID_t getUUID;
+
+	/* k27: macOS 27's AMFI registers interface version 5, which appends this (variable-length CDHash query); everything after
+	 * TrustCache in amfi_t moves by its size */
+	queryWithLength_t queryWithLength;
 } TrustCacheInterface_t;
 
 #define APPLE_FEATURE_MTE 1
