@@ -1617,21 +1617,6 @@ __mac_syscall(proc_t p, struct __mac_syscall_args *uap, int *retv __unused)
 	}
 
 done:
-	if (virt_allow_all) {
-		mach_vm_deallocate(current_map(), virt_allow_all, PAGE_SIZE);
-	}
-	/*
-	 * Bring-up (mac-sandbox-permissive=1): a macOS daemon names its own profile in sandbox_init(); the iPadOS Sandbox kext does not
-	 * know it: call 22 (profile lookup) answers ENOENT and the follow-up call 1 (apply) EINVAL, after which the daemon aborts. Report
-	 * the failed Sandbox call and let the process run unsandboxed.
-	 */
-	if (error != 0 && virt_mac_sandbox_permissive && strcmp(target, "Sandbox") == 0) {
-		printf("sandbox-call: pid %d %s call %d error %d%s\n", proc_pid(p), proc_best_name(p), uap->call, error,
-		    ((error == ENOENT || error == EINVAL) && (uap->call == 1 || uap->call == 22)) ? " (ignored)" : "");
-		if (((error == ENOENT || error == EINVAL) && (uap->call == 1 || uap->call == 22))) {
-			error = 0;
-		}
-	}
 	return error;
 }
 
@@ -1846,21 +1831,4 @@ mac_vnode_check_trigger_resolve(vfs_context_t ctx __unused, struct vnode *dvp __
 
 #endif /* !MAC */
 
-TUNABLE_WRITEABLE(bool, virt_mac_sandbox_permissive, "mac-sandbox-permissive", false);
 TUNABLE_WRITEABLE(bool, virt_mac_amfi_launch_permissive, "mac-amfi-launch-permissive", false);
-TUNABLE_WRITEABLE(bool, virt_mac_sandbox_skip_exec, "mac-sandbox-skip-exec", false);
-
-int
-virt_mac_filter_slow(struct mac_policy_conf *mpc, int error)
-{
-	if (mpc->mpc_name != NULL && strcmp(mpc->mpc_name, "Sandbox") == 0) {
-		return 0;
-	}
-	return error;
-}
-
-bool
-virt_mac_skip_exec_hook(struct mac_policy_conf *mpc)
-{
-	return virt_mac_sandbox_permissive && virt_mac_sandbox_skip_exec && mpc->mpc_name != NULL && strcmp(mpc->mpc_name, "Sandbox") == 0;
-}

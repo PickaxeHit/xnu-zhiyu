@@ -88,7 +88,7 @@ virt_mac_launch_filter(struct mac_policy_conf *mpc, int error)
 	if (__improbable(error != 0 && virt_mac_amfi_launch_permissive) && mpc->mpc_name != NULL && strcmp(mpc->mpc_name, "AMFI") == 0) {
 		return 0;
 	}
-	return virt_mac_filter(mpc, error);
+	return error;
 }
 #include <security/mac_mach_internal.h>
 
