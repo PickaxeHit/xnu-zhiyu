@@ -405,6 +405,15 @@ thread_policy_set_internal(
 		info = (thread_time_constraint_with_priority_policy_t)policy_info;
 
 
+		/*
+		 * A computation past the maximum is held to it rather than refused: the board's timer runs at 19.2 MHz,
+		 * where 50 ms is 960000 ticks, and coreaudiod asks for its I/O thread a computation of 1200000 ticks (50 ms
+		 * at Apple's 24 MHz), so every I/O thread it starts stays non-realtime and the HAL's clock never moves.
+		 */
+		if (info->computation > max_rt_quantum && info->constraint >= max_rt_quantum) {
+			info->computation = max_rt_quantum;
+		}
+
 		if (info->constraint < info->computation ||
 		    info->computation > max_rt_quantum ||
 		    info->computation < min_rt_quantum) {
