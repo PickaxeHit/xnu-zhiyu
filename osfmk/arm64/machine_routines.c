@@ -497,9 +497,15 @@ user_cont_hwclock_allowed(void)
  *
  */
 
+extern uint32_t ml_timebase_scale_num, ml_timebase_scale_den;   /* the timebase's scale (below, droidvm-timebase-hz) */
+
 uint8_t
 user_timebase_type(void)
 {
+	/* A scaled timebase is not the counter EL0 would read: userspace takes it through the mach_absolute_time trap. */
+	if (ml_timebase_scale_num != ml_timebase_scale_den) {
+		return USER_TIMEBASE_NONE;
+	}
 #if HAS_ACNTVCT
 	return USER_TIMEBASE_NOSPEC_APPLE;
 #elif HAS_APPLE_GENERIC_TIMER
@@ -2471,20 +2477,53 @@ ml_interrupt_prewarm(__unused uint64_t deadline)
 #endif
 
 /*
+ * DroidVM: the timebase is the architected counter scaled by num/den (pe_identify_machine.c, droidvm-timebase-hz): 24 MHz over a
+ * 19.2 MHz counter is 5/4. Every kernel read of the counter goes through timebase_from_counter, a decrementer value is converted
+ * back to counter ticks, and userspace takes the timebase through the mach_absolute_time trap (user_timebase_type).
+ */
+uint32_t ml_timebase_scale_num = 1, ml_timebase_scale_den = 1;
+
+static inline bool
+timebase_scaled(void)
+{
+	return ml_timebase_scale_num != ml_timebase_scale_den;
+}
+
+static inline uint64_t
+timebase_from_counter(uint64_t counter)
+{
+	const uint64_t num = ml_timebase_scale_num, den = ml_timebase_scale_den;
+
+	if (__probable(num == den)) {
+		return counter;
+	}
+	return counter / den * num + counter % den * num / den;
+}
+
+/*
  * Assumes fiq, irq disabled.
  */
 void
 ml_set_decrementer(uint32_t dec_value)
 {
 	cpu_data_t      *cdp = getCpuDatap();
+	uint64_t        counter_value = dec_value;
 
 	assert(ml_get_interrupts_enabled() == FALSE);
 	cdp->cpu_decrementer = dec_value;
 
+	if (timebase_scaled()) {
+		/* Counter ticks, rounded up: the timer fires at the deadline or just after it, never before. */
+		counter_value = (counter_value * ml_timebase_scale_den + ml_timebase_scale_num - 1) / ml_timebase_scale_num;
+		if (counter_value > 0x7fffffff) {
+			counter_value = 0x7fffffff;
+		}
+	}
+
 	if (cdp->cpu_set_decrementer_func) {
-		cdp->cpu_set_decrementer_func(dec_value);
+		cdp->cpu_set_decrementer_func((uint32_t)counter_value);
 	} else {
-		__builtin_arm_wsr64(KERNEL_CNTV_TVAL_EL0, (uint64_t)dec_value);
+		__builtin_arm_wsr64(KERNEL_CNTV_TVAL_EL0, counter_value);
 	}
 }
 
@@ -2495,7 +2534,7 @@ ml_set_decrementer(uint32_t dec_value)
 static inline uint64_t
 speculative_timebase(void)
 {
-	return __builtin_arm_rsr64(KERNEL_CNTVCT_EL0);
+	return timebase_from_counter(__builtin_arm_rsr64(KERNEL_CNTVCT_EL0));
 }
 
 /**
@@ -2507,7 +2546,7 @@ static inline uint64_t
 nonspeculative_timebase(void)
 {
 #if   __ARM_ARCH_8_6__
-	return __builtin_arm_rsr64(KERNEL_CNTVCTSS_EL0);
+	return timebase_from_counter(__builtin_arm_rsr64(KERNEL_CNTVCTSS_EL0));
 #else
 	// ISB required by ARMV7C.b section B8.1.2 & ARMv8 section D6.1.2
 	// "Reads of CNT[PV]CT[_EL0] can occur speculatively and out of order relative
@@ -2624,6 +2663,11 @@ ml_get_decrementer(void)
 		assert(wide_val == (uint64_t)dec);
 	}
 
+	/* Back in timebase ticks; a timer already past (TVAL negative) stays as read. */
+	if (timebase_scaled() && (int32_t)dec > 0) {
+		const uint64_t ticks = timebase_from_counter(dec);
+		dec = ticks > 0x7fffffff ? 0x7fffffff : (uint32_t)ticks;
+	}
 	return dec;
 }
 
@@ -2690,7 +2734,8 @@ _enable_timebase_event_stream(uint32_t bit_index)
 	 * If the SOC supports it (and it isn't broken), enable
 	 * EL0 access to the timebase registers.
 	 */
-	if (user_timebase_type() != USER_TIMEBASE_NONE) {
+	if (user_timebase_type() != USER_TIMEBASE_NONE || timebase_scaled()) {
+		/* Scaled: EL0 keeps the counter (code that reads CNTVCT_EL0 itself sees it unscaled, rather than faulting). */
 		cntkctl |= (CNTKCTL_EL1_PL0PCTEN | CNTKCTL_EL1_PL0VCTEN);
 	}
 
