@@ -194,7 +194,16 @@ static const struct vm_reserved_region vm_reserved_regions[] = {
 	{
 		.vmrr_name = "GPU Carveout",
 		.vmrr_addr = MACH_VM_MIN_GPU_CARVEOUT_ADDRESS,
+#if defined(BCM2837)
+		/*
+		 * The virtual board's user VA is 512 GiB (a 4K level-1 root), not 16K macOS's 128 TiB, and nothing maps into the
+		 * carveout here (the GPU is Turnip's on virtio-gpu, with its own addresses): up to 256 GiB only, so that 256-448 GiB
+		 * is the room large aligned reservations need (Chromium PartitionAlloc's 16 GiB pools, WebKit's 64 GiB Gigacage).
+		 */
+		.vmrr_size = (vm_map_size_t)(0x0000004000000000ULL - MACH_VM_MIN_GPU_CARVEOUT_ADDRESS)
+#else
 		.vmrr_size = (vm_map_size_t)(MACH_VM_MAX_GPU_CARVEOUT_ADDRESS - MACH_VM_MIN_GPU_CARVEOUT_ADDRESS)
+#endif
 	},
 	/*
 	 * Reserve the virtual memory space representing the commpage nesting region
