@@ -8050,10 +8050,47 @@ native_owner_cache_checkpoint(int status, int authorized)
 	__asm__ volatile("" : : "r"(status), "r"(authorized) : "memory");
 }
 
+/* The volume UUID of the mounted OS root, as text: the kernel follows whichever OS image it was booted from. */
+int native_owner_root_volume_uuid(mount_t, uuid_string_t);
+int
+native_owner_root_volume_uuid(mount_t mp, uuid_string_t text)
+{
+	struct vfs_attr va;
+	VFSATTR_INIT(&va);
+	VFSATTR_WANTED(&va, f_uuid);
+	if (!mp || vfs_getattr(mp, &va, vfs_context_current()) || !VFSATTR_IS_SUPPORTED(&va, f_uuid)) {
+		return 0;
+	}
+	uuid_unparse_upper(va.f_uuid, text);
+	return 1;
+}
+
+/* The SystemOS volume UUID the boot loader read from the SystemOS image: /chosen/owner-systemos-uuid (scripts/run-macos-vm.py). */
+int native_owner_systemos_volume_uuid(uuid_string_t);
+int
+native_owner_systemos_volume_uuid(uuid_string_t text)
+{
+	static uuid_string_t cached;
+	DTEntry chosen;
+	void const *value;
+	unsigned int size;
+	uuid_t parsed;
+	if (!cached[0]) {
+		if (SecureDTLookupEntry(0, "/chosen", &chosen) != kSuccess ||
+		    SecureDTGetProperty(chosen, "owner-systemos-uuid", &value, &size) != kSuccess ||
+		    size != sizeof(uuid_string_t) || ((const char *)value)[size - 1] || uuid_parse(value, parsed)) {
+			return 0;
+		}
+		uuid_unparse_upper(parsed, cached);
+	}
+	strlcpy(text, cached, sizeof(uuid_string_t));
+	return 1;
+}
+
 static int
 native_owner_cache_prepare(proc_t p, user_addr_t scratch, user_addr_t *envp)
 {
-	const char *volume = "8846FE78-2910-4297-AF97-D59BB6F8FC16";
+	uuid_string_t volume;
 #if defined(XNU_OWNER_UNION_SYSTEMOS) && XNU_OWNER_UNION_SYSTEMOS
 #if !CONFIG_UNION_MOUNTS
 #error The owner composition requires the original native union-mount implementation
@@ -8099,7 +8136,8 @@ native_owner_cache_prepare(proc_t p, user_addr_t scratch, user_addr_t *envp)
 	    native_verified_block_root_authorized(root_device);
 	if (!root_authorized) goto done;
 	native_owner_cache_stage = 1;
-	if (!native_verified_block_volume_device(volume, &selected, device_path,
+	if (!native_owner_systemos_volume_uuid(volume) ||
+	    !native_verified_block_volume_device(volume, &selected, device_path,
 	    sizeof(device_path))) goto done;
 	strlcpy(native_owner_cache_device_path, device_path, sizeof(native_owner_cache_device_path));
 	native_owner_cache_selected_device = selected;
@@ -8157,9 +8195,10 @@ done:
 	native_owner_cache_root_recheck = root_recheck;
 	if (!root_recheck) error = EAUTH;
 #if defined(XNU_OWNER_BOOT_MANIFEST) && XNU_OWNER_BOOT_MANIFEST
+	uuid_string_t root_uuid;
 	if (!error && cache_authorized && root_recheck &&
-	    !native_owner_publish_boot_manifest(root_device, "C73696D4-CAC4-40A0-90CB-7D0463E4E3E6",
-	        selected, volume)) error = EAUTH;
+	    (!native_owner_root_volume_uuid(root_mount, root_uuid) ||
+	    !native_owner_publish_boot_manifest(root_device, root_uuid, selected, volume))) error = EAUTH;
 #endif
 #if defined(XNU_OWNER_CACHE_STARTUP) && XNU_OWNER_CACHE_STARTUP
 	if (!error && cache_authorized && root_recheck) {

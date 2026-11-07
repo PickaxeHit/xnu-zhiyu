@@ -1390,6 +1390,8 @@ static void shared_region_map_and_slide_cleanup(
 #endif
 extern int native_verified_block_root_authorized(dev_t);
 extern int native_verified_block_volume_device(const char *, dev_t *, char *, size_t);
+extern int native_owner_root_volume_uuid(mount_t, uuid_string_t);
+extern int native_owner_systemos_volume_uuid(uuid_string_t);
 unsigned long native_owner_cache_carrier_accepts = 0;
 unsigned long native_owner_cache_carrier_rejects = 0;
 volatile dev_t native_owner_cache_carrier_root_device = NODEV;
@@ -1398,12 +1400,7 @@ volatile dev_t native_owner_cache_carrier_file_device = NODEV;
 static boolean_t
 native_owner_shared_cache_carrier(vnode_t process_root, vnode_t file)
 {
-	const char *root_uuid = "C73696D4-CAC4-40A0-90CB-7D0463E4E3E6";
-#if defined(XNU_OWNER_CACHE_CARRIER_WRONG_UUID) && XNU_OWNER_CACHE_CARRIER_WRONG_UUID
-	const char *cache_uuid = "9846FE78-2910-4297-AF97-D59BB6F8FC16";
-#else
-	const char *cache_uuid = "8846FE78-2910-4297-AF97-D59BB6F8FC16";
-#endif
+	uuid_string_t root_uuid, cache_uuid;
 	const char *directory = "/private/preboot/System/Library/Caches/com.apple.dyld";
 	vnode_t expected_parent = NULLVP, device_vnode;
 	dev_t root_device = NODEV, cache_device = NODEV, expected = NODEV;
@@ -1425,7 +1422,11 @@ native_owner_shared_cache_carrier(vnode_t process_root, vnode_t file)
 		cache_device = vnode_specrdev(device_vnode);
 		vnode_put(device_vnode);
 	}
-	if (root_device == NODEV || cache_device == NODEV ||
+	if (root_device == NODEV || cache_device == NODEV || !native_owner_root_volume_uuid(root_mount, root_uuid) ||
+	    !native_owner_systemos_volume_uuid(cache_uuid) ||
+#if defined(XNU_OWNER_CACHE_CARRIER_WRONG_UUID) && XNU_OWNER_CACHE_CARRIER_WRONG_UUID
+	    !(cache_uuid[0] ^= 1) ||    /* the negative test: a SystemOS UUID that names no volume */
+#endif
 	    !native_verified_block_volume_device(root_uuid, &expected, device_path, sizeof(device_path)) ||
 	    expected != root_device ||
 	    !native_verified_block_volume_device(cache_uuid, &expected, device_path, sizeof(device_path)) ||
