@@ -2925,6 +2925,27 @@ mac_vnode_notify_will_rename_swap(vfs_context_t ctx,
 	VFS_KERNEL_DEBUG_END1(109, fvp);
 }
 
+/* k27: pairs mac_vnode_notify_will_rename_swap (same checks, so the same policies see both) */
+void
+mac_vnode_notify_end_rename_swap(vfs_context_t ctx,
+    struct vnode *fvp, struct vnode *tvp)
+{
+	kauth_cred_t cred;
+
+#if SECURITY_MAC_CHECK_ENFORCE
+	if (!mac_vnode_enforce) {
+		return;
+	}
+#endif
+	cred = vfs_context_ucred(ctx);
+	if (!mac_cred_check_enforce(cred)) {
+		return;
+	}
+
+	MAC_PERFORM(vnode_notify_end_rename_swap, cred,
+	    fvp, mac_vnode_label(fvp), tvp, mac_vnode_label(tvp));
+}
+
 void
 mac_vnode_notify_rename_swap(vfs_context_t ctx, struct vnode *fdvp,
     struct vnode *fvp, struct componentname *fcnp, struct vnode *tdvp,
