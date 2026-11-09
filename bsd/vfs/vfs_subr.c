@@ -2661,6 +2661,10 @@ vnode_rele_ext(vnode_t vp, int fmode, int dont_reenter)
 }
 
 
+#if XNU_VM_GUEST
+uint32_t vnode_rele_dead_past_zero;
+#endif
+
 void
 vnode_rele_internal(vnode_t vp, int fmode, int dont_reenter, int locked)
 {
@@ -2677,6 +2681,20 @@ vnode_rele_internal(vnode_t vp, int fmode, int dont_reenter, int locked)
 #endif
 	/* Enable atomic ops on v_usecount without the vnode lock */
 	old_usecount = os_atomic_dec_orig(&vp->v_usecount, relaxed);
+#if XNU_VM_GUEST
+	if (old_usecount < 1 && vp->v_type == VBAD) {
+		/*
+		 * A reclaimed vnode a child still names as its parent across mounts: the union of the SystemOS
+		 * volume over / (patches 0015/0023/0024) gives vnodes of / parents on the SystemOS mount, which
+		 * the halt's forced unmount reclaims first, dropping its references; reclaiming the child then
+		 * releases the parent once more (vnode_update_identity). Nothing holds the dead vnode: put the
+		 * count back and carry on rather than panic in the middle of the shutdown.
+		 */
+		os_atomic_inc(&vp->v_usecount, relaxed);
+		os_atomic_inc(&vnode_rele_dead_past_zero, relaxed);   /* for the host rig (gpeek) */
+		goto done;
+	}
+#endif
 	if (old_usecount < 1) {
 		/*
 		 * Because we allow atomic ops on usecount (in lookup only, under

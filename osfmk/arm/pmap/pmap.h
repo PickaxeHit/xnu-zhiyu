@@ -116,10 +116,11 @@
  */
 #define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 34)
 #elif !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
-/* Native 4 KiB: two roots plus up to seven L2 pages per 6 GiB mapping.
- * The physical and virtual bases may each straddle an extra 1 GiB region.
+/* Native 4 KiB: two roots plus, for each of the two bootstrap mappings (V=P and KVA), one L2 page per GiB of DRAM
+ * and one more where the base straddles a 1 GiB region: 2 + 2 * (GiB + 1). 16 pages covered 6 GiB: a 7 GiB guest
+ * overran the area in start.s and died before its first message (the piano, 2026-11-10). 48 cover 22 GiB (192 KiB).
  */
-#define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 16)
+#define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 48)
 #else /* defined(ARM_LARGE_MEMORY) */
 #define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 8)
 #endif /* defined(ARM_LARGE_MEMORY) */

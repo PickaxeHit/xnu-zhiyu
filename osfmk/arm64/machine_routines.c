@@ -934,6 +934,17 @@ halt_all_cpus(boolean_t reboot)
 		printf("CPU halted\n");
 		PEHaltRestart(kPEHaltCPU);
 	}
+#if XNU_VM_GUEST
+	/*
+	 * A VM guest ends here: PSCI SYSTEM_RESET or SYSTEM_OFF through the conduit crosvm's FDT names (/psci method "hvc"),
+	 * so the hypervisor ends the VM and crosvm exits (or restarts it), where the platform expert has no power-off of its
+	 * own and its reset went through SMC, which Gunyah does not route to PSCI.
+	 */
+	{
+		register uint64_t x0 __asm__("x0") = reboot ? 0x84000009ULL : 0x84000008ULL;
+		__asm__ volatile ("hvc #0" : "+r"(x0) : : "x1", "x2", "x3", "memory");
+	}
+#endif
 	while (1) {
 		;
 	}
