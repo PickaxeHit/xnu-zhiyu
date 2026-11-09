@@ -882,7 +882,9 @@ cpu_data_init(cpu_data_t *cpu_data_ptr)
 	pmap_cpu_data_ptr->pv_free_spill_marker = NULL;
 #if !CONFIG_SPTM
 	pmap_cpu_data_ptr->cpu_nested_pmap = (struct pmap *) NULL;
+#if !HAS_16BIT_ASID   /* XNU_VM_GUEST_TLB (BCM2837.h): no per-CPU alias bookkeeping with 16-bit ASIDs */
 	bzero(&(pmap_cpu_data_ptr->cpu_sw_asids[0]), sizeof(pmap_cpu_data_ptr->cpu_sw_asids));
+#endif
 #endif
 #endif /* !XNU_MONITOR */
 	cpu_data_ptr->halt_status = CPU_NOT_HALTED;

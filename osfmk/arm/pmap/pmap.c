@@ -6162,6 +6162,12 @@ pmap_construct_pte(
 	} else {
 		if (pmap->type != PMAP_TYPE_NESTED) {
 			pte |= ARM_PTE_NG;
+#if XNU_VM_GUEST_TLB
+		} else if (true) {
+			/* Shared-region entries tagged with the ASID of the address space that walked them (BCM2837.h): a global one
+			 * outlives the core-local flush pmap_switch() gives it on a vCPU that has moved to another physical CPU. */
+			pte |= ARM_PTE_NG;
+#endif
 		} else if ((pmap->nested_region_unnested_table_bitmap)
 		    && (va >= pmap->nested_region_addr)
 		    && (va < (pmap->nested_region_addr + pmap->nested_region_size))) {
