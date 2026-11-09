@@ -170,6 +170,15 @@ ZONE_DEFINE_TYPE(percpu_u64_zone, "percpu.64", uint64_t,
 #if   XNU_PLATFORM_MacOSX
 #define ZONE_MAP_MAX            (32ULL << 30)
 #define ZONE_MAP_VA_SIZE        (128ULL << 30)
+#elif XNU_VM_GUEST
+/*
+ * VM guest (4 KiB pages, no ARM_LARGE_MEMORY): the kernel map shares its VA window with the physical
+ * aperture, which grows with the guest's RAM. With 24 GiB reserved for zones the pointer ranges were
+ * ~640 MiB each at 8 GiB of RAM and negative at 10 GiB (kmem_add_extra_claims). The zone map itself
+ * is at most ZONE_MAP_MAX (and ~3/8 of RAM below that), so 12 GiB of VA is plenty.
+ */
+#define ZONE_MAP_MAX            (8ULL << 30)
+#define ZONE_MAP_VA_SIZE        (12ULL << 30)
 #else
 #define ZONE_MAP_MAX            (8ULL << 30)
 #define ZONE_MAP_VA_SIZE        (24ULL << 30)
