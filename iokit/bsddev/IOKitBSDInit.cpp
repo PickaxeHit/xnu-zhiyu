@@ -782,6 +782,34 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
 		OSSafeReleaseNULL(service);
 	} else {
 		IOLog("!BSD\n");
+		/* k27 0059 (piano): who holds the IOBSD matching up. Every busy service, the leaves being the ones still in
+		 * start/matching: native runs have no debugger, this goes to the console mailbox. */
+		IORegistryIterator *busyIter = IORegistryIterator::iterateOver(gIOServicePlane, kIORegistryIterateRecursively);
+		if (busyIter) {
+			unsigned shown = 0;
+			while (IORegistryEntry *entry = busyIter->getNextObject()) {
+				IOService *svc = OSDynamicCast(IOService, entry);
+				if (!svc || !svc->getBusyState()) {
+					continue;
+				}
+				IOService *parent = svc->getProvider();
+				IOLog("!BSD busy %u: %s (%s) under %s\n", (unsigned)svc->getBusyState(), svc->getName(),
+				    svc->getMetaClass()->getClassName(), parent ? parent->getName() : "-");
+				/* Its clients with their state (registered 1, matched 2, first publish 4, first match 8): one that has not
+				 * reached registered/matched is still in start(). */
+				if (OSIterator *kids = svc->getClientIterator()) {
+					while (IOService *kid = OSDynamicCast(IOService, kids->getNextObject())) {
+						IOLog("!BSD   client %s (%s) state %#x busy %u%s\n", kid->getName(), kid->getMetaClass()->getClassName(),
+						    (unsigned)kid->getState(), (unsigned)kid->getBusyState(), kid->isInactive() ? " inactive" : "");
+					}
+					kids->release();
+				}
+				if (++shown >= 80) {
+					break;
+				}
+			}
+			busyIter->release();
+		}
 	}
 	matching->release();
 	matching = NULL;
