@@ -482,6 +482,9 @@ PE_init_platform(boolean_t vm_initialized, void *args)
 		pe_identify_machine(boot_args_ptr);
 	} else {
 		pe_arm_init_interrupts(args);
+		/* k27 0055: the console mirror into a Linux ramoops zone (pstore-console=), once ml_io_map works */
+		extern void console_pstore_init(void);
+		console_pstore_init();
 	}
 
 	if (!vm_initialized) {
