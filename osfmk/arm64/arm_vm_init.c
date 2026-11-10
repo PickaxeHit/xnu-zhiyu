@@ -360,6 +360,33 @@ SECURITY_READ_ONLY_LATE(vm_map_address_t) physmap_end = (vm_map_address_t)0;
 SECURITY_READ_ONLY_LATE(addr64_t) first_avail_phys = 0;
 
 /*
+ * Excluded ranges: parts of [gPhysBase, gPhysBase + mem_size) that are not memory the kernel may use, such as
+ * a gap between two DRAM banks or memory the firmware keeps. The loader lists them in the device tree property
+ * /chosen/darwinboot-memory-excluded as (base, size) pairs of 64-bit values; a pair of size zero is an unused
+ * slot. The table below is a sorted copy with page-aligned, non-overlapping entries inside the managed span. It
+ * lives in boot-allocated memory because IOKit frees the flattened device tree.
+ *
+ * A page of an excluded range has its entry in the linear page array and in the pmap's per-page tables, but it
+ * never reaches the free list, is not stolen by the boot allocator, has no physical aperture mapping, and does
+ * not count as memory.
+ *
+ * Everything the kernel places directly behind the loaded image before the VM takes over (translation tables,
+ * the pmap's tables) is contiguous. The loader keeps ARM_VM_EXCLUDED_RESERVE bytes behind the image free of
+ * excluded ranges; those allocations take about 1/320 of the span plus a few megabytes.
+ */
+#define ARM_VM_EXCLUDED_RESERVE(span) MAX((span) / 64, (uint64_t)32 * 1024 * 1024)
+
+typedef struct {
+	pmap_paddr_t base;
+	pmap_paddr_t end;
+} arm_vm_excluded_range_t;
+
+SECURITY_READ_ONLY_LATE(static pmap_paddr_t)              arm_vm_excluded_table_pa;
+SECURITY_READ_ONLY_LATE(static arm_vm_excluded_range_t *) arm_vm_excluded_table;
+SECURITY_READ_ONLY_LATE(static unsigned int)              arm_vm_excluded_count;
+SECURITY_READ_ONLY_LATE(static uint64_t)                  arm_vm_excluded_size;
+
+/*
  * Bounds of the kernelcache; used for accounting.
  */
 SECURITY_READ_ONLY_LATE(vm_offset_t) arm_vm_kernelcache_phys_start;
@@ -454,6 +481,118 @@ round_up_pte_hint_address(vm_offset_t address)
 {
 	vm_offset_t hint_size = ARM_PTE_SIZE << ARM_PTE_HINT_ENTRIES_SHIFT;
 	return (address + (hint_size - 1)) & ~(hint_size - 1);
+}
+
+/*
+ * The excluded range with the lowest end above pa. Its base may lie above pa.
+ */
+bool
+arm_vm_excluded_range(pmap_paddr_t pa, pmap_paddr_t *base, pmap_paddr_t *end)
+{
+	for (unsigned int i = 0; i < arm_vm_excluded_count; i++) {
+		if (pa < arm_vm_excluded_table[i].end) {
+			*base = arm_vm_excluded_table[i].base;
+			*end = arm_vm_excluded_table[i].end;
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * Excluded bytes inside [start, end).
+ */
+uint64_t
+arm_vm_excluded_bytes(pmap_paddr_t start, pmap_paddr_t end)
+{
+	uint64_t bytes = 0;
+
+	for (unsigned int i = 0; i < arm_vm_excluded_count; i++) {
+		const pmap_paddr_t from = MAX(start, arm_vm_excluded_table[i].base);
+		const pmap_paddr_t to = MIN(end, arm_vm_excluded_table[i].end);
+
+		if (from < to) {
+			bytes += to - from;
+		}
+	}
+	return bytes;
+}
+
+/*
+ * Read the loader's excluded ranges into a table at avail_start. Runs on the bootstrap translation tables,
+ * before the first boot allocation.
+ */
+static void
+arm_vm_excluded_init(boot_args *args)
+{
+	const pmap_paddr_t span_end = gPhysBase + mem_size;
+	const pmap_paddr_t table_pa = (avail_start + PAGE_MASK) & ~((pmap_paddr_t)PAGE_MASK);
+	arm_vm_excluded_range_t *table;
+	DTEntry chosen;
+	const uint8_t *pairs;
+	unsigned int pairs_size;
+	unsigned int count = 0;
+
+	if (SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
+	    SecureDTGetProperty(chosen, "darwinboot-memory-excluded", (void const **)&pairs, &pairs_size) != kSuccess ||
+	    pairs_size < 2 * sizeof(uint64_t)) {
+		return;
+	}
+	table = (arm_vm_excluded_range_t *)phystokv(table_pa);
+
+	for (unsigned int offset = 0; offset + 2 * sizeof(uint64_t) <= pairs_size; offset += 2 * sizeof(uint64_t)) {
+		uint64_t base, size, end;
+		unsigned int at;
+
+		/* A device tree property is aligned to four bytes only. */
+		memcpy(&base, pairs + offset, sizeof(base));
+		memcpy(&size, pairs + offset + sizeof(base), sizeof(size));
+		if (size == 0) {
+			continue;
+		}
+		/* The kernel's page may be larger than the loader's: a partly excluded page is excluded. */
+		end = base + size;
+		if (end < base || end > span_end) {
+			end = span_end;
+		}
+		base = MAX(base & ~((uint64_t)PAGE_MASK), (uint64_t)gPhysBase);
+		end = (end + PAGE_MASK) & ~((uint64_t)PAGE_MASK);
+		if (base >= end) {
+			continue;
+		}
+		/* Insert in ascending order, then join with the neighbours it touches. */
+		for (at = count; at > 0 && table[at - 1].base > base; at--) {
+			table[at] = table[at - 1];
+		}
+		table[at].base = base;
+		table[at].end = end;
+		count++;
+		if (at > 0 && table[at - 1].end >= table[at].base) {
+			at--;
+		}
+		while (at + 1 < count && table[at].end >= table[at + 1].base) {
+			table[at].end = MAX(table[at].end, table[at + 1].end);
+			for (unsigned int i = at + 1; i + 1 < count; i++) {
+				table[i] = table[i + 1];
+			}
+			count--;
+		}
+	}
+	if (count == 0) {
+		return;
+	}
+
+	if (table[0].base < args->topOfKernelData + ARM_VM_EXCLUDED_RESERVE(mem_size)) {
+		panic("excluded memory at 0x%llx is inside the kernel's boot allocations (0x%llx + 0x%llx)",
+		    (unsigned long long)table[0].base, (unsigned long long)args->topOfKernelData,
+		    (unsigned long long)ARM_VM_EXCLUDED_RESERVE(mem_size));
+	}
+
+	arm_vm_excluded_table_pa = table_pa;
+	arm_vm_excluded_table = table;
+	arm_vm_excluded_count = count;
+	avail_start = (table_pa + count * sizeof(*table) + PAGE_MASK) & ~((pmap_paddr_t)PAGE_MASK);
+	arm_vm_excluded_size = arm_vm_excluded_bytes(gPhysBase, span_end);
 }
 
 /* allocate a page for a page table: we support static and dynamic mappings.
@@ -1551,7 +1690,31 @@ arm_vm_physmap_slide(ptov_table_entry *temp_ptov_table, vm_map_address_t orig_va
 	assert((temp_ptov_table[ptov_index].va & ARM_PGMASK) == 0);
 	temp_ptov_table[ptov_index].len = round_page(len);
 	pa_offset = temp_ptov_table[ptov_index].va - orig_va;
-	arm_vm_page_granular_prot(temp_ptov_table[ptov_index].va, temp_ptov_table[ptov_index].len, pa_offset, 1, pte_prot_APX, 1, granule, ARM64_PAGE_UNGUARDED);
+
+	/*
+	 * The segment keeps one linear translation, and an excluded range inside it stays unmapped: memory that is
+	 * not there cannot be read through the aperture, by a stray access or by a kernel core dump.
+	 */
+	const pmap_paddr_t seg_pa = temp_ptov_table[ptov_index].pa;
+	const vm_map_address_t seg_va = temp_ptov_table[ptov_index].va;
+	const vm_map_address_t seg_end = seg_va + temp_ptov_table[ptov_index].len;
+	vm_map_address_t va = seg_va;
+	pmap_paddr_t excluded_base, excluded_end;
+
+	while (va < seg_end && arm_vm_excluded_range(seg_pa + (va - seg_va), &excluded_base, &excluded_end)) {
+		const vm_map_address_t hole = seg_va + (MAX(excluded_base, seg_pa) - seg_pa);
+
+		if (hole >= seg_end) {
+			break;
+		}
+		if (hole > va) {
+			arm_vm_page_granular_prot(va, hole - va, pa_offset, 1, pte_prot_APX, 1, granule, ARM64_PAGE_UNGUARDED);
+		}
+		va = seg_va + (excluded_end - seg_pa);
+	}
+	if (va < seg_end) {
+		arm_vm_page_granular_prot(va, seg_end - va, pa_offset, 1, pte_prot_APX, 1, granule, ARM64_PAGE_UNGUARDED);
+	}
 	++ptov_index;
 }
 
@@ -1963,6 +2126,7 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
 	 * to trampoline to KVA. this requires only 3 pages to stay resident.
 	 */
 	first_avail_phys = avail_start = args->topOfKernelData;
+	arm_vm_excluded_init(args);
 
 #if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR)
 	arm_replace_identity_map();
@@ -2210,6 +2374,9 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
 	// global table pointers may need to be different due to physical aperture remapping
 	cpu_tte = (tt_entry_t*)(phystokv(cpu_ttep));
 	invalid_tte = (tt_entry_t*)(phystokv(invalid_ttep));
+	if (arm_vm_excluded_count != 0) {
+		arm_vm_excluded_table = (arm_vm_excluded_range_t *)phystokv(arm_vm_excluded_table_pa);
+	}
 
 	// From here on out, we're off the bootstrap translation tables.
 
@@ -2258,8 +2425,9 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
 		flush_mmu_tlb();
 	}
 
-	sane_size = mem_size - (avail_start - gPhysBase);
-	max_mem = mem_size;
+	/* Excluded ranges are not memory: the sizes the VM and the BSD layer scale by leave them out. */
+	sane_size = mem_size - (avail_start - gPhysBase) - arm_vm_excluded_size;
+	max_mem = mem_size - arm_vm_excluded_size;
 	vm_kernel_slid_base = segLOWESTTEXT;
 	// vm_kernel_slide is set by arm_init()->arm_slide_rebase_and_sign_image()
 	vm_kernel_stext = segTEXTB;
@@ -2432,6 +2600,10 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
 	port_crumb = 42;
 #endif
 	first_avail = avail_start;
+	if (arm_vm_excluded_count != 0 && arm_vm_excluded_table[0].base < first_avail) {
+		panic("boot allocations end at 0x%llx, inside the excluded memory at 0x%llx",
+		    (unsigned long long)first_avail, (unsigned long long)arm_vm_excluded_table[0].base);
+	}
 	patch_low_glo_static_region(args->topOfKernelData, avail_start - args->topOfKernelData);
 	enable_preemption();
 	port_crumb = 43;

@@ -615,6 +615,15 @@ extern void pmap_check_ppl_hashed_flag_all(void);
 extern boolean_t pmap_valid_page(ppnum_t pn);
 extern boolean_t pmap_bootloader_page(ppnum_t pn);
 
+/*
+ * Ranges of the managed span that are not memory the kernel may use (arm_vm_init.c). The VM asks per page
+ * while it builds the page array.
+ */
+#define PMAP_HAS_EXCLUDED_PAGES 1
+extern bool arm_vm_excluded_range(pmap_paddr_t pa, pmap_paddr_t *base, pmap_paddr_t *end);
+extern uint64_t arm_vm_excluded_bytes(pmap_paddr_t start, pmap_paddr_t end);
+extern bool pmap_page_is_excluded(ppnum_t pn);
+
 extern boolean_t pmap_is_empty(pmap_t pmap, vm_map_offset_t start, vm_map_offset_t end);
 
 #define ARM_PMAP_MAX_OFFSET_DEFAULT 0x01

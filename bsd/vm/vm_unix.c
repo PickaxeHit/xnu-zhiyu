@@ -3438,6 +3438,10 @@ SYSCTL_ULONG(_vm, OID_AUTO, vm_max_kernel_address, CTLFLAG_RD, (unsigned long *)
 extern uint32_t vm_page_pages;
 SYSCTL_UINT(_vm, OID_AUTO, pages, CTLFLAG_RD | CTLFLAG_LOCKED, &vm_page_pages, 0, "");
 
+/* Pages inside the managed span that are not usable memory (ranges the loader excluded); vm.pages leaves them out. */
+extern uint32_t vm_page_excluded_pages;
+SYSCTL_UINT(_vm, OID_AUTO, pages_excluded, CTLFLAG_RD | CTLFLAG_LOCKED, &vm_page_excluded_pages, 0, "");
+
 extern uint32_t vm_page_busy_absent_skipped;
 SYSCTL_UINT(_vm, OID_AUTO, page_busy_absent_skipped, CTLFLAG_RD | CTLFLAG_LOCKED, &vm_page_busy_absent_skipped, 0, "");
 

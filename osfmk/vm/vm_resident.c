@@ -263,6 +263,7 @@ SECURITY_READ_ONLY_EARLY(vm_packing_params_t) vmn_packing_params =
 vm_offset_t virtual_space_start;
 vm_offset_t virtual_space_end;
 uint32_t        vm_page_pages;
+uint32_t        vm_page_excluded_pages; /* entries of the page array that stand for excluded memory, never pages */
 
 /*
  *	The vm_page_lookup() routine, which provides for fast
@@ -2769,6 +2770,18 @@ pmap_startup(
 
 		++vm_pages_count;
 		vm_page_init(vm_page_get(i), phys_page);
+#ifdef PMAP_HAS_EXCLUDED_PAGES
+		if (pmap_page_is_excluded(phys_page)) {
+			/*
+			 * Not memory: the entry only keeps the array linear. The error mark
+			 * keeps the page out of the free list (see the release loop below);
+			 * it stays busy and on no queue for good, and is never touched.
+			 */
+			vm_page_get(i)->vmp_error = true;
+			++vm_page_excluded_pages;
+			continue;
+		}
+#endif /* PMAP_HAS_EXCLUDED_PAGES */
 		if (fillval) {
 			fillPage(phys_page, fillval);
 		}
@@ -2777,10 +2790,16 @@ pmap_startup(
 		}
 	}
 
-	vm_page_pages = vm_pages_count; /* used to report to user space */
+	vm_page_pages = vm_pages_count - vm_page_excluded_pages; /* used to report to user space */
 
 	if (!vm_himemory_mode) {
-		for (uint32_t i = npages; i-- > 0;) {
+		/*
+		 * Only the entries initialized above stand for pages. npages is an
+		 * estimate made before the array was stolen and can exceed their number;
+		 * the entries past vm_pages_count are uninitialized and would stand for
+		 * page numbers at and above avail_end.
+		 */
+		for (uint32_t i = vm_pages_count; i-- > 0;) {
 			/* skip retired pages */
 			if (!VMP_ERROR_GET(vm_page_get(i))) {
 				vm_page_release_startup(vm_page_get(i));
@@ -2793,6 +2812,8 @@ pmap_startup(
 	absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
 	printf("pmap_startup() init/release time: %lld microsec\n",
 	    (now_ns - start_ns) / NSEC_PER_USEC);
+	printf("pmap_startup() %u page entries, %u of them excluded memory, %u unused\n",
+	    vm_pages_count, vm_page_excluded_pages, npages - vm_pages_count);
 #if XNU_VM_HAS_DELAYED_PAGES
 	printf("pmap_startup() delayed init/release of %d pages\n",
 	    vm_delayed_count);
@@ -4199,7 +4220,12 @@ vm_page_init(vm_page_t mem, ppnum_t phys_page)
 
 #if DEBUG
 	if ((phys_page != vm_page_fictitious_addr) && (phys_page != vm_page_guard_addr)) {
+#ifdef PMAP_HAS_EXCLUDED_PAGES
+		/* The page of an excluded range has an entry in the page array and is not memory. */
+		if (!pmap_valid_page(phys_page) && !pmap_page_is_excluded(phys_page)) {
+#else /* PMAP_HAS_EXCLUDED_PAGES */
 		if (!(pmap_valid_page(phys_page))) {
+#endif /* PMAP_HAS_EXCLUDED_PAGES */
 			panic("vm_page_init: non-DRAM phys_page 0x%x", phys_page);
 		}
 	}

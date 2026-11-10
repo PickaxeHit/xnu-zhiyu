@@ -2711,7 +2711,9 @@ pmap_virtual_region(
 /*
  * Routines to track and allocate physical pages during early boot.
  * On most systems that memory runs from first_avail through to avail_end
- * with no gaps.
+ * with no gaps. Where the loader lists excluded ranges inside it, their
+ * pages are not available: the boot allocator steps over them, and the
+ * enumeration for the linear page array reports them without counting them.
  */
 
 static unsigned int avail_page_count = 0;
@@ -2730,9 +2732,30 @@ initialize_ram_ranges(void)
 	assert(first <= end);
 	assert(first == (first & ~PAGE_MASK));
 	assert(end == (end & ~PAGE_MASK));
-	avail_page_count = atop(end - first);
+	avail_page_count = atop(end - first - arm_vm_excluded_bytes(first, end));
 
 	need_ram_ranges_init = false;
+
+	pmap_paddr_t excluded_base, excluded_end;
+	for (pmap_paddr_t pa = 0; arm_vm_excluded_range(pa, &excluded_base, &excluded_end); pa = excluded_end) {
+		printf("pmap: excluded memory 0x%llx..0x%llx (%llu KB)\n", (unsigned long long)excluded_base,
+		    (unsigned long long)excluded_end, (unsigned long long)((excluded_end - excluded_base) >> 10));
+	}
+}
+
+/**
+ * Whether the page lies in a range of the managed span that is not usable
+ * memory.
+ *
+ * @param pn the physical page number to query.
+ */
+bool
+pmap_page_is_excluded(ppnum_t pn)
+{
+	const pmap_paddr_t pa = ptoa(pn);
+	pmap_paddr_t base, end;
+
+	return arm_vm_excluded_range(pa, &base, &end) && base <= pa;
 }
 
 unsigned int
@@ -2761,6 +2784,16 @@ pmap_next_page_hi(
 	ppnum_t            * pnum,
 	__unused boolean_t might_free)
 {
+	pmap_paddr_t base, end;
+
+	if (need_ram_ranges_init) {
+		initialize_ram_ranges();
+	}
+
+	/* Stolen memory is mapped page by page, so it continues behind an excluded range. */
+	while (first_avail != avail_end && arm_vm_excluded_range(first_avail, &base, &end) && base <= first_avail) {
+		first_avail = end;
+	}
 	return pmap_next_page(pnum);
 }
 
@@ -2776,8 +2809,14 @@ pmap_next_page(
 	if (first_avail != avail_end) {
 		*pnum = (ppnum_t)atop(first_avail);
 		first_avail += PAGE_SIZE;
-		assert(avail_page_count > 0);
-		--avail_page_count;
+		/*
+		 * The page array is linear, so the page of an excluded range is reported
+		 * in its place. The caller asks pmap_page_is_excluded() and keeps it.
+		 */
+		if (!pmap_page_is_excluded(*pnum)) {
+			assert(avail_page_count > 0);
+			--avail_page_count;
+		}
 		return TRUE;
 	}
 	assert(avail_page_count == 0);
@@ -11839,14 +11878,15 @@ pmap_is_exotic(
 }
 
 
-/* ARMTODO -- an implementation that accounts for
- * holes in the physical map, if any.
+/*
+ * A page of managed memory. The pages of an excluded range lie inside the
+ * managed span and are not memory.
  */
 boolean_t
 pmap_valid_page(
 	ppnum_t pn)
 {
-	return pa_valid(ptoa(pn));
+	return pa_valid(ptoa(pn)) && !pmap_page_is_excluded(pn);
 }
 
 boolean_t
