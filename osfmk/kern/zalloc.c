@@ -170,7 +170,7 @@ ZONE_DEFINE_TYPE(percpu_u64_zone, "percpu.64", uint64_t,
 #if   XNU_PLATFORM_MacOSX
 #define ZONE_MAP_MAX            (32ULL << 30)
 #define ZONE_MAP_VA_SIZE        (128ULL << 30)
-#elif XNU_VM_GUEST
+#elif defined(XNU_VM_GUEST)   /* the piano's k27, VM and native alike (build-k27-piano.sh) */
 /*
  * VM guest (4 KiB pages, no ARM_LARGE_MEMORY): the kernel map shares its VA window with the physical
  * aperture, which grows with the guest's RAM. With 24 GiB reserved for zones the pointer ranges were

@@ -923,6 +923,44 @@ ml_get_machine_mem(void)
 	return machine_info.memory_size;
 }
 
+#if defined(XNU_VM_GUEST)
+/*
+ * The PSCI conduit of this kernel's own PSCI calls (halt_all_cpus), read from the ADT's /psci "method" at boot like Linux's
+ * psci_probe and ArmCpu's psciConduit, so that the same kernel runs as a VM guest (crosvm/Gunyah: "hvc") and natively as the
+ * HLOS ("smc"). Without a usable /psci node the build's default applies: XNU_VM_GUEST=1 (the VM kernel, build-k27-piano.sh's
+ * default) keeps HVC as before this change, XNU_VM_GUEST=0 (K27_VARIANT=native) takes SMC.
+ */
+#define ML_PSCI_CONDUIT_HVC     1
+#define ML_PSCI_CONDUIT_SMC     2
+#if XNU_VM_GUEST
+#define ML_PSCI_CONDUIT_DEFAULT ML_PSCI_CONDUIT_HVC
+#else
+#define ML_PSCI_CONDUIT_DEFAULT ML_PSCI_CONDUIT_SMC
+#endif
+SECURITY_READ_ONLY_LATE(uint32_t) ml_psci_conduit = ML_PSCI_CONDUIT_DEFAULT;
+SECURITY_READ_ONLY_LATE(uint32_t) ml_psci_conduit_from_dt = 0;   /* 1: from /psci method; 0: the build's default */
+
+static void
+ml_read_psci_conduit(void)
+{
+	DTEntry entry;
+	void const *prop = NULL;
+	unsigned int size = 0;
+
+	if (SecureDTLookupEntry(NULL, "/psci", &entry) != kSuccess ||
+	    SecureDTGetProperty(entry, "method", &prop, &size) != kSuccess || prop == NULL || size < 3) {
+		return;
+	}
+	if (strncmp((const char *)prop, "smc", 3) == 0) {
+		ml_psci_conduit = ML_PSCI_CONDUIT_SMC;
+		ml_psci_conduit_from_dt = 1;
+	} else if (strncmp((const char *)prop, "hvc", 3) == 0) {
+		ml_psci_conduit = ML_PSCI_CONDUIT_HVC;
+		ml_psci_conduit_from_dt = 1;
+	}
+}
+#endif /* defined(XNU_VM_GUEST) */
+
 __attribute__((noreturn))
 void
 halt_all_cpus(boolean_t reboot)
@@ -934,15 +972,20 @@ halt_all_cpus(boolean_t reboot)
 		printf("CPU halted\n");
 		PEHaltRestart(kPEHaltCPU);
 	}
-#if XNU_VM_GUEST
+#if defined(XNU_VM_GUEST)
 	/*
-	 * A VM guest ends here: PSCI SYSTEM_RESET or SYSTEM_OFF through the conduit crosvm's FDT names (/psci method "hvc"),
-	 * so the hypervisor ends the VM and crosvm exits (or restarts it), where the platform expert has no power-off of its
-	 * own and its reset went through SMC, which Gunyah does not route to PSCI.
+	 * The piano's k27 ends here: PSCI SYSTEM_RESET or SYSTEM_OFF through the conduit the ADT's /psci method names
+	 * (ml_read_psci_conduit), the one ArmCpu's CPU_ON uses too. In the VM that is "hvc" (crosvm's FDT): Gunyah ends the VM
+	 * and crosvm exits (or restarts it), where the platform expert has no power-off of its own and its reset went through
+	 * SMC, which Gunyah does not route to PSCI. Natively (the HLOS at EL1) it is "smc", the firmware's PSCI.
 	 */
 	{
 		register uint64_t x0 __asm__("x0") = reboot ? 0x84000009ULL : 0x84000008ULL;
-		__asm__ volatile ("hvc #0" : "+r"(x0) : : "x1", "x2", "x3", "memory");
+		if (ml_psci_conduit == ML_PSCI_CONDUIT_SMC) {
+			__asm__ volatile ("smc #0" : "+r"(x0) : : "x1", "x2", "x3", "memory");
+		} else {
+			__asm__ volatile ("hvc #0" : "+r"(x0) : : "x1", "x2", "x3", "memory");
+		}
 	}
 #endif
 	while (1) {
@@ -1363,6 +1406,9 @@ ml_parse_cpu_topology(void)
 	assert(topology_info.boot_cpu != NULL);
 	ml_read_chip_revision(&topology_info.chip_revision);
 	ml_cluster_power_override(&topology_info.cluster_power_down);
+#if defined(XNU_VM_GUEST)
+	ml_read_psci_conduit();
+#endif
 
 	/*
 	 * Set TPIDR_EL0 to indicate the correct cpu number & cluster id,

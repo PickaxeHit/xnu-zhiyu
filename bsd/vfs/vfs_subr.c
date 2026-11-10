@@ -2661,7 +2661,7 @@ vnode_rele_ext(vnode_t vp, int fmode, int dont_reenter)
 }
 
 
-#if XNU_VM_GUEST
+#if defined(XNU_VM_GUEST)   /* the piano's k27, VM and native alike: the union root, not the VM */
 uint32_t vnode_rele_dead_past_zero;
 #endif
 
@@ -2681,7 +2681,7 @@ vnode_rele_internal(vnode_t vp, int fmode, int dont_reenter, int locked)
 #endif
 	/* Enable atomic ops on v_usecount without the vnode lock */
 	old_usecount = os_atomic_dec_orig(&vp->v_usecount, relaxed);
-#if XNU_VM_GUEST
+#if defined(XNU_VM_GUEST)
 	if (old_usecount < 1 && vp->v_type == VBAD) {
 		/*
 		 * A reclaimed vnode a child still names as its parent across mounts: the union of the SystemOS
