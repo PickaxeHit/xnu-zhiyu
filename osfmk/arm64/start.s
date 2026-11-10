@@ -146,7 +146,7 @@ LEXT(reset_vector)
 	add		x19, x19, EXT(ResetHandlerData)@pageoff
 	mrs		x15, MPIDR_EL1						// Load MPIDR to get CPU number
 #if HAS_CLUSTER || defined(BCM2837)
-	and		x0, x15, #0xFFFF					// CPU number in Affinity0, cluster ID in Affinity1 (SM8550 and SM8350 number cores in Affinity1)
+	and		x0, x15, #0xFFFFFF				// Affinity 0-2: SM8550/SM8350 number cores in Affinity1, SM8750 has its second cluster in Affinity2
 #else
 	and		x0, x15, #0xFF						// CPU number is in MPIDR Affinity Level 0
 #endif
