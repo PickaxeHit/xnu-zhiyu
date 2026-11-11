@@ -46,6 +46,19 @@ int sm8750_s2idle_last_reason(void);
 bool sm8750_s2idle_take_wake_utc(unsigned long *secs, unsigned int *usecs);
 /* IOPMrootDomain, once boot completed and after every wake: the park threads, sm8750-sleep-test's next request. */
 void sm8750_sleep_system_up(void (*request_sleep)(void));
+/*
+ * k27 0064: a driver's cancel of the suspend in progress (sm8750-sleep-cancel=1; arm64/sm8750_s2idle_policy.h). During its kOff or
+ * its PreSleep platform action; thread context. WHO / WHY (copied, at most 31 / 95 bytes) go to the console. Returns 0 when this
+ * suspend will not happen (asked now or before), 1 refused (sm8750-sleep-cancel=0 or no sm8750-sleep: the sleep goes on), 2 no
+ * system sleep in progress, 3 too late. Kexts that must not depend on this kernel ask IOPMrootDomain's callPlatformFunction(
+ * "sm8750-sleep-cancel", false, who, why, NULL, NULL) instead (kIOReturnSuccess, kIOReturnUnsupported, kIOReturnNotReady,
+ * kIOReturnBusy; an older kernel answers kIOReturnUnsupported).
+ */
+int sm8750_s2idle_cancel(const char *who, const char *why);
+/* IOPMrootDomain (FRESH: the drivers about to go down) and IOCPUSleepKernel (before PreSleep): the window for the next suspend. */
+void sm8750_s2idle_cancel_window(bool fresh);
+/* IOCPUSleepKernel: sm8750-sleep-cancel-test names the suspend about to happen. */
+bool sm8750_s2idle_cancel_test_due(void);
 
 /*
  * k27 0063: the Gunyah watchdog's one owner (machine_routines.c). WHO is a SM8750_WDT_* of sm8750_guard_policy.h; the first holder
@@ -71,5 +84,6 @@ __END_DECLS
 #define SM8750_WAKE_TIMER        6   /* sm8750-sleep-max */
 #define SM8750_WAKE_IRQ          7   /* an interrupt other than the poll timer was pending */
 #define SM8750_WAKE_KEYBOARD     8   /* the keyboard's status line (gpio95, latched by ErhaiKeyboard) */
+#define SM8750_WAKE_CANCELLED    9   /* k27 0064: a driver cancelled it (sm8750-sleep-cancel=1): nothing was suspended */
 
 #endif /* _ARM64_SM8750_PM_H_ */

@@ -265,6 +265,9 @@ OSMetaClassDefineReservedUnused(IOCPU, 7);
 extern "C" bool sm8750_sleep_enabled(void);
 extern "C" int sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void));
 extern "C" const char *sm8750_s2idle_reason_name(int reason);
+/* k27 0064: a driver's cancel of this suspend (osfmk/arm64/sm8750_pm.c), its window and sm8750-sleep-cancel-test */
+extern "C" void sm8750_s2idle_cancel_window(bool fresh);
+extern "C" bool sm8750_s2idle_cancel_test_due(void);
 
 static void
 sm8750_quiesce_actions(void)
@@ -282,8 +285,14 @@ static void
 sm8750_sleep_kernel(IOPMrootDomain *rootDomain)
 {
 	printf("IOCPUSleepKernel enter (piano: suspend-to-idle)\n");
+	sm8750_s2idle_cancel_window(false);   /* k27 0064: the drivers' PreSleep may cancel (a cancel from their kOff stays) */
 	rootDomain->tracePoint( kIOPMTracePointSleepPlatformActions );
 	IOPlatformActionsPreSleep();
+	if (sm8750_s2idle_cancel_test_due()) {
+		/* sm8750-sleep-cancel-test=N: this suspend cancelled at PreSleep, the way a driver asks (IOPMrootDomain's function) */
+		(void)static_cast<IOService *>(rootDomain)->callPlatformFunction("sm8750-sleep-cancel", false, (void *)"sm8750-sleep-cancel-test",
+		    (void *)"the test argument names this suspend", NULL, NULL);
+	}
 	rootDomain->tracePoint( kIOPMTracePointSleepCPUs );
 
 	thread_t self = current_thread();

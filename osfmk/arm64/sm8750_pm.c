@@ -55,8 +55,10 @@
 #include <pexpert/pexpert.h>
 #include <machine/atomic.h>
 #include <sys/errno.h>
+#include <string.h>
 #include <arm64/sm8750_pm.h>
 #include <arm64/sm8750_pm_policy.h>
+#include <arm64/sm8750_s2idle_policy.h>   /* k27 0064 */
 
 #if defined(XNU_VM_GUEST)
 
@@ -224,12 +226,15 @@ sm8750_rpmh_line(char *buf, size_t len)
 static int sm8750_llcc_island = -1;   /* -1 not read, 0 not reserved, 1 reserved */
 static uint32_t sm8750_llcc_res, sm8750_llcc_bonus;
 static uint32_t sm8750_llcc_override;  /* sm8750-llcc-island-ok=1: ss3 even so (an experiment that may reset the SoC) */
+static volatile uint32_t *sm8750_llcc_trp;   /* k27 0064: the TRP_ATTR page, kept for the readings at each decision */
 
+/* The boot reading (thread context: the first call maps the window and logs it). */
 static bool
 sm8750_llcc_island_ok(void)
 {
 	if (sm8750_llcc_island < 0) {
 		volatile uint32_t *trp = (volatile uint32_t *)ml_io_map(SM8750_LLCC_BROADCAST + SM8750_LLCC_TRP_ATTR, 0x1000);
+		sm8750_llcc_trp = trp;
 		if (trp == NULL) {
 			sm8750_llcc_island = 0;
 			printf("sm8750-pm: the LLCC broadcast window does not map: the island slice is not known to be reserved\n");
@@ -245,6 +250,104 @@ sm8750_llcc_island_ok(void)
 	}
 	return sm8750_llcc_island == 1 || sm8750_llcc_override == 1;
 }
+
+/* ==== k27 0064 begin: the LLCC island at each decision ==== */
+/*
+ * sm8750-llcc-island-live=1: ss3 is decided on the two words read at that decision, not on the boot reading above (which comes
+ * before any kext, so a slice Sm8750Gpu programs later, sm8750-llcc-island=1, stayed "NOT reserved" here). The idle loop reads
+ * them only when every other condition of ss3 holds (sm8750_s2idle_policy.h sm8750_pm_pick_domain_island), a suspend at its entry.
+ * Read only, the same two loads as the boot reading, through the window it mapped. Off (the default): the boot reading, as 0061.
+ */
+static uint32_t sm8750_llcc_live;                  /* sm8750-llcc-island-live=1 */
+static _Atomic uint64_t sm8750_llcc_live_reads, sm8750_llcc_live_reserved;
+static _Atomic uint32_t sm8750_llcc_live_res, sm8750_llcc_live_bonus;
+static _Atomic int sm8750_llcc_live_seen = -1;     /* the last reading's verdict: -1 none, 0 not reserved, 1 reserved */
+static int sm8750_llcc_live_said = -1;             /* the verdict last put on the console */
+
+/* The two words now (any context, interrupts masked included: two loads); the verdict for ss3. */
+static bool
+sm8750_llcc_island_now(void)
+{
+	volatile uint32_t *trp = sm8750_llcc_trp;
+	uint32_t res = 0, bonus = 0;
+	if (trp != NULL) {
+		res = trp[(SM8750_LLCC_ISLAND1 * 64) / 4];
+		bonus = trp[(SM8750_LLCC_ISLAND1 * 64 + 8) / 4];
+	}
+	const bool reserved = trp != NULL && sm8750_pm_llcc_island_ok(res, bonus);
+	os_atomic_inc(&sm8750_llcc_live_reads, relaxed);
+	if (reserved) {
+		os_atomic_inc(&sm8750_llcc_live_reserved, relaxed);
+	}
+	os_atomic_store(&sm8750_llcc_live_res, res, relaxed);
+	os_atomic_store(&sm8750_llcc_live_bonus, bonus, relaxed);
+	os_atomic_store(&sm8750_llcc_live_seen, reserved ? 1 : 0, relaxed);
+	return sm8750_llcc_ss3_verdict(sm8750_llcc_override == 1, trp != NULL, res, bonus);
+}
+
+static bool
+sm8750_llcc_island_cb(void *ctx __unused)
+{
+	return sm8750_llcc_island_now();
+}
+
+/* ss3's island condition for a decision in thread context (a suspend's level): live, the reading now; else the boot reading. */
+static bool
+sm8750_llcc_ss3_ok(void)
+{
+	if (sm8750_llcc_live) {
+		(void)sm8750_llcc_island_ok();      /* the window (mapped once, with the boot line) */
+		return sm8750_llcc_island_now();
+	}
+	return sm8750_llcc_island_ok();
+}
+
+/* Boot: the argument (1 only), and the window mapped first, while that is still allowed (the idle loop cannot map). */
+static void
+sm8750_llcc_live_init(void)
+{
+	uint32_t on = 0;
+	if (sm8750_llcc_live || !PE_parse_boot_argn("sm8750-llcc-island-live", &on, sizeof(on)) || on != 1) {
+		return;
+	}
+	(void)sm8750_llcc_island_ok();
+	sm8750_llcc_live = 1;
+	printf("sm8750-pm: LLCC ISLAND1 read again at each ss3 decision (sm8750-llcc-island-live=1): ss3 follows the slice as it is "
+	    "then (a programming by Sm8750Gpu counts), not the boot reading above%s\n", sm8750_llcc_trp ? "" : "; the window did not map: never");
+}
+
+/* Thread context (the cpuidle summary, a suspend's entry): a line when the live verdict changed since the last one. */
+static void
+sm8750_llcc_live_log(const char *who)
+{
+	if (!sm8750_llcc_live) {
+		return;
+	}
+	const int seen = os_atomic_load(&sm8750_llcc_live_seen, relaxed);
+	if (!sm8750_llcc_live_due(seen, &sm8750_llcc_live_said)) {
+		return;
+	}
+	printf("%s: LLCC ISLAND1 (SCID 12) now %s: reserved ways %#x, bonus ways %#x (read at an ss3 decision; %llu reads, %llu of them "
+	    "reserved): %s\n", who, seen ? "reserved" : "NOT reserved", os_atomic_load(&sm8750_llcc_live_res, relaxed),
+	    os_atomic_load(&sm8750_llcc_live_bonus, relaxed), os_atomic_load(&sm8750_llcc_live_reads, relaxed),
+	    os_atomic_load(&sm8750_llcc_live_reserved, relaxed), seen ? "ss3 allowed" : "ss3 stays off until it is");
+}
+
+static size_t
+sm8750_llcc_line(char *buf, size_t len)
+{
+	if (!sm8750_llcc_live) {
+		return (size_t)snprintf(buf, len, "LLCC island %s", sm8750_llcc_island < 0 ? "not read" :
+		           sm8750_llcc_island ? "reserved" : "not reserved");
+	}
+	const int seen = os_atomic_load(&sm8750_llcc_live_seen, relaxed);
+	return (size_t)snprintf(buf, len, "LLCC island %s (live: %llu reads, %llu reserved, last %#x/%#x; boot %s)", seen < 0 ?
+	           "not read yet" : seen ? "reserved" : "not reserved", os_atomic_load(&sm8750_llcc_live_reads, relaxed),
+	           os_atomic_load(&sm8750_llcc_live_reserved, relaxed), os_atomic_load(&sm8750_llcc_live_res, relaxed),
+	           os_atomic_load(&sm8750_llcc_live_bonus, relaxed), sm8750_llcc_island < 0 ? "not read" : sm8750_llcc_island ? "reserved" :
+	           "not reserved");
+}
+/* ==== k27 0064 end ==== */
 
 static void
 sm8750_pm_probe(void)
@@ -326,6 +429,10 @@ sm8750_idle_pick(struct sm8750_idle_cpu *pc, int cpu, int max, uint64_t now, uin
 		if (max >= 3 && (p.idle & p.all_mask) == p.all_mask) {
 			p.all_until = sm8750_domain_until(p.all_mask);
 		}
+	}
+	if (max >= 3 && sm8750_llcc_live) {
+		/* k27 0064: the island read at the ss3 decision itself, and only there */
+		return sm8750_pm_pick_domain_island(&p, param, sm8750_llcc_island_cb, NULL);
 	}
 	return sm8750_pm_pick_domain(&p, param);
 }
@@ -524,6 +631,7 @@ sm8750_cpuidle_tick(thread_call_param_t p0 __unused, thread_call_param_t p1 __un
 	}
 	sm8750_rpmh_line(line, sizeof(line));
 	printf("sm8750-cpuidle: RPMh sleep %s\n", line);
+	sm8750_llcc_live_log("sm8750-cpuidle");   /* k27 0064 */
 	uint64_t deadline;
 	clock_interval_to_deadline(sm8750_cpuidle_period, NSEC_PER_SEC, &deadline);
 	thread_call_enter_delayed(sm8750_cpuidle_call, deadline);
@@ -544,6 +652,10 @@ sm8750_cpuidle_format(char *buf, size_t len)
 	if (n + 1 < len) {
 		n += (size_t)snprintf(buf + n, len - n, "rpmh ");
 		n += sm8750_rpmh_line(buf + n, len > n ? len - n : 0);
+		n += (size_t)snprintf(buf + n, len > n ? len - n : 0, "\n");
+	}
+	if (n + 1 < len && sm8750_cpuidle_max >= 3) {   /* k27 0064 */
+		n += sm8750_llcc_line(buf + n, len - n);
 		n += (size_t)snprintf(buf + n, len > n ? len - n : 0, "\n");
 	}
 	return n < len ? n : len - 1;
@@ -615,6 +727,7 @@ sm8750_cpuidle_init(void)
 	if (probe != 0 || level >= 3) {
 		(void)sm8750_llcc_island_ok();
 	}
+	sm8750_llcc_live_init();   /* k27 0064 */
 	if (level == 0) {
 		return;
 	}
@@ -626,8 +739,13 @@ sm8750_cpuidle_init(void)
 		level = SM8750_IDLE_LEVELS - 1;
 	}
 	if (level == 3 && !sm8750_llcc_island_ok()) {
-		level = 2;
-		printf("sm8750-cpuidle: level 3 refused (the LLCC island slice is not reserved): level 2\n");
+		if (sm8750_llcc_live) {
+			printf("sm8750-cpuidle: level 3 with the LLCC island slice not reserved now: ss3 waits for it (read at each ss3 decision, "
+			    "sm8750-llcc-island-live=1)\n");
+		} else {
+			level = 2;
+			printf("sm8750-cpuidle: level 3 refused (the LLCC island slice is not reserved): level 2\n");
+		}
 	}
 	PE_parse_boot_argn("sm8750-cpuidle-pd", &pd, sizeof(pd));
 	PE_parse_boot_argn("sm8750-cpuidle-period", &sm8750_cpuidle_period, sizeof(sm8750_cpuidle_period));
@@ -747,8 +865,10 @@ _Static_assert(SM8750_WAKE_POWER_KEY == SM8750_PM_WAKE_POWER_KEY && SM8750_WAKE_
     SM8750_WAKE_KEYBOARD == SM8750_PM_WAKE_KEYBOARD, "sm8750_pm.h and sm8750_pm_policy.h name the wake reasons alike");
 
 static const char *const sm8750_wake_names[] = {
-	"none", "aborted", "power-key", "lid", "usb", "volume-down", "timer", "irq", "keyboard",
+	"none", "aborted", "power-key", "lid", "usb", "volume-down", "timer", "irq", "keyboard", "cancelled",
 };
+_Static_assert(sizeof(sm8750_wake_names) / sizeof(sm8750_wake_names[0]) == SM8750_WAKE_CANCELLED + 1 &&
+    SM8750_WAKE_CANCELLED < 10, "a name and a counter (sm8750_sleep_reasons) per wake reason");
 
 const char *
 sm8750_s2idle_reason_name(int reason)
@@ -1103,7 +1223,7 @@ static uint32_t
 sm8750_sleep_level(void)
 {
 	uint32_t level = sm8750_sleep_state < SM8750_IDLE_LEVELS ? sm8750_sleep_state : SM8750_IDLE_LEVELS - 1;
-	if (level == 3 && !sm8750_llcc_island_ok()) {
+	if (level == 3 && !sm8750_llcc_ss3_ok()) {   /* k27 0064: live, the island as it is now */
 		level = 2;
 	}
 	if (level > 0 && sm8750_psci_suspend_features < 0) {
@@ -1213,6 +1333,108 @@ sm8750_wait_power_release(bool *ipi)
 	}
 }
 
+/* ==== k27 0064 begin: a driver's cancel of the suspend in progress ==== */
+/*
+ * sm8750-sleep-cancel=1: a driver that cannot take part in this sleep (its hardware would not go down, or not come back) asks
+ * sm8750_s2idle_cancel(who, why), or IOPMrootDomain's callPlatformFunction("sm8750-sleep-cancel", who, why) without linking this
+ * kernel, during its kOff (setPowerState) or its PreSleep platform action. The suspend then does not happen: it returns before
+ * the park (or abandons the park, as for a CPU that does not park), the platform wake actions run, every driver is taken up
+ * again and the wake reason is "erhai_board.cancelled". The window (sm8750_s2idle_policy.h) opens when the root domain starts taking
+ * the drivers down and shuts at the freeze; outside it, or without the argument, the request is refused, logged, and the sleep
+ * goes on as before. sm8750-sleep-cancel-test=N: the kernel itself asks, as a driver would, at PreSleep of suspend N.
+ */
+static uint32_t sm8750_sleep_cancel_on;            /* sm8750-sleep-cancel=1 */
+static uint32_t sm8750_sleep_cancel_test;          /* sm8750-sleep-cancel-test=N */
+static struct sm8750_cancel sm8750_cancel;
+static SIMPLE_LOCK_DECLARE(sm8750_cancel_lock, 0);
+
+static boolean_t
+sm8750_cancel_lock_take(void)
+{
+	boolean_t istate = ml_set_interrupts_enabled(FALSE);
+	simple_lock(&sm8750_cancel_lock, LCK_GRP_NULL);
+	return istate;
+}
+
+static void
+sm8750_cancel_lock_drop(boolean_t istate)
+{
+	simple_unlock(&sm8750_cancel_lock);
+	ml_set_interrupts_enabled(istate);
+}
+
+void
+sm8750_s2idle_cancel_window(bool fresh)
+{
+	if (!sm8750_sleep_on) {
+		return;
+	}
+	boolean_t istate = sm8750_cancel_lock_take();
+	sm8750_cancel_open(&sm8750_cancel, sm8750_sleep_count + 1, fresh);
+	sm8750_cancel_lock_drop(istate);
+}
+
+bool
+sm8750_s2idle_cancel_test_due(void)
+{
+	return sm8750_sleep_on && sm8750_cancel_test_due(sm8750_sleep_cancel_test, sm8750_sleep_count + 1);
+}
+
+int
+sm8750_s2idle_cancel(const char *who, const char *why)
+{
+	char w[SM8750_CANCEL_WHO], y[SM8750_CANCEL_WHY], first[SM8750_CANCEL_WHO], first_why[SM8750_CANCEL_WHY];
+	sm8750_cancel_copy(w, sizeof(w), who);
+	sm8750_cancel_copy(y, sizeof(y), why);
+	if (!sm8750_sleep_on) {
+		return SM8750_CANCEL_OFF;
+	}
+	boolean_t istate = sm8750_cancel_lock_take();
+	const int r = sm8750_cancel_request(&sm8750_cancel, sm8750_sleep_cancel_on == 1, w, y);
+	const uint32_t attempt = sm8750_cancel.attempt, callers = sm8750_cancel.callers;
+	const uint64_t refused = sm8750_cancel.refused;
+	memcpy(first, sm8750_cancel.who, sizeof(first));
+	memcpy(first_why, sm8750_cancel.why, sizeof(first_why));
+	sm8750_cancel_lock_drop(istate);
+	if (r == SM8750_CANCEL_TAKEN) {
+		if (callers == 1) {
+			printf("sm8750-sleep: suspend %u cancelled by %s: %s (sm8750-sleep-cancel=1): nothing is suspended, the system wakes\n",
+			    attempt, first, first_why);
+		} else {
+			printf("sm8750-sleep: suspend %u: %s also asks to cancel (%s); already cancelled by %s\n", attempt, w, y, first);
+		}
+	} else if (sm8750_cancel_refusal_logged(refused)) {
+		printf("sm8750-sleep: %s asks to cancel the suspend (%s): %s (refusal %llu)\n", w, y, r == SM8750_CANCEL_OFF ?
+		    "not honoured (sm8750-sleep-cancel=0): the sleep goes on" : r == SM8750_CANCEL_LATE ? "too late (the CPUs are frozen)" :
+		    "no system sleep in progress", refused);
+	}
+	return r;
+}
+
+/* The suspend's own look at the window: SHUT also shuts it (the freeze, or a return before it). True when it is cancelled;
+ * then the first caller's name and reason in WHO / WHY. */
+static bool
+sm8750_cancel_take(bool shut, char *who, char *why)
+{
+	boolean_t istate = sm8750_cancel_lock_take();
+	const bool cancelled = shut ? sm8750_cancel_shut(&sm8750_cancel) : sm8750_cancel_pending(&sm8750_cancel);
+	if (cancelled) {
+		memcpy(who, sm8750_cancel.who, SM8750_CANCEL_WHO);
+		memcpy(why, sm8750_cancel.why, SM8750_CANCEL_WHY);
+	}
+	sm8750_cancel_lock_drop(istate);
+	return cancelled;
+}
+
+static void
+sm8750_cancel_end(void)
+{
+	boolean_t istate = sm8750_cancel_lock_take();
+	sm8750_cancel_close(&sm8750_cancel);
+	sm8750_cancel_lock_drop(istate);
+}
+/* ==== k27 0064 end ==== */
+
 static void
 sm8750_rpmh_log(const char *when, uint32_t n)
 {
@@ -1233,7 +1455,34 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
 	thread_block(THREAD_CONTINUE_NULL);
 	const int boot = cpu_number();
 	const uint32_t n = ++sm8750_sleep_count;
+	/* k27 0064: cancelled already (a driver's kOff or PreSleep): nothing is suspended, nothing armed */
+	char cancel_who[SM8750_CANCEL_WHO], cancel_why[SM8750_CANCEL_WHY];
+	if (sm8750_cancel_take(true, cancel_who, cancel_why)) {
+		sm8750_sleep_last_ms = 0;
+		sm8750_sleep_last_reason = SM8750_WAKE_CANCELLED;
+		sm8750_sleep_reasons[SM8750_WAKE_CANCELLED]++;
+		printf("sm8750-sleep: suspend %u cancelled before the park by %s (%s): nothing suspended, a normal wake follows\n", n,
+		    cancel_who, cancel_why);
+		sm8750_cancel_end();
+		thread_bind(prev);
+		thread_block(THREAD_CONTINUE_NULL);
+		return SM8750_WAKE_CANCELLED;
+	}
 	const int level = (int)sm8750_sleep_level();
+	if (sm8750_llcc_live) {
+		/* k27 0064: the island as this suspend found it (read for its level with sm8750-sleep-state=3, else read now) */
+		if (sm8750_sleep_state < 3) {
+			(void)sm8750_llcc_island_now();
+		}
+		const bool reserved = os_atomic_load(&sm8750_llcc_live_seen, relaxed) == 1;
+		printf("sm8750-sleep: suspend %u: LLCC ISLAND1 read at the entry: reserved ways %#x, bonus ways %#x: %s (boot reading: %s)\n",
+		    n, os_atomic_load(&sm8750_llcc_live_res, relaxed), os_atomic_load(&sm8750_llcc_live_bonus, relaxed),
+		    sm8750_sleep_state < 3 ? (reserved ? "reserved (sm8750-sleep-state < 3: ss3 not asked)" : "NOT reserved") :
+		    level == 3 ? (reserved ? "reserved: ss3 allowed" : "NOT reserved (sm8750-llcc-island-ok=1: ss3 anyway)") :
+		    reserved ? "reserved (no CPU_SUSPEND: WFI)" : "NOT reserved: cl5 at most", sm8750_llcc_island < 0 ? "not read" :
+		    sm8750_llcc_island ? "reserved" : "NOT reserved");
+		sm8750_llcc_live_log("sm8750-sleep");
+	}
 	struct sm8750_pm_wake base;
 	sm8750_wake_baseline(&base);
 	sm8750_wdt_arm();
@@ -1268,6 +1517,10 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
 	uint64_t deadline;
 	clock_interval_to_deadline(1000, NSEC_PER_MSEC, &deadline);
 	while ((os_atomic_load(&sm8750_parked, acquire) & want) != want) {
+		if (sm8750_cancel_take(false, cancel_who, cancel_why)) {   /* k27 0064: a driver's cancel while the others park */
+			abort_why = "cancelled";
+			break;
+		}
 		if (mach_absolute_time() > deadline) {
 			missing = want & ~os_atomic_load(&sm8750_parked, acquire);
 			abort_why = "did not park within 1 s";
@@ -1280,6 +1533,11 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
 	disable_preemption();
 	boolean_t istate = ml_set_interrupts_enabled(FALSE);
 	const uint64_t frq = __builtin_arm_rsr64("CNTFRQ_EL0");
+	/* k27 0064: the cancel window shuts here; from now on no other thread runs before the wake */
+	const bool cancelled = sm8750_cancel_take(true, cancel_who, cancel_why);
+	if (cancelled && abort_why == NULL) {
+		abort_why = "cancelled";
+	}
 	if (abort_why == NULL) {
 		sm8750_park_frozen = 1;
 		sm8750_park_signal(want);
@@ -1302,14 +1560,21 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
 		for (int i = 0; i < 10000 && os_atomic_load(&sm8750_parked, acquire) != 0; i++) {
 			delay(100);
 		}
-		sm8750_sleep_aborts++;
-		sm8750_sleep_last_reason = SM8750_WAKE_ABORTED;
-		sm8750_sleep_reasons[SM8750_WAKE_ABORTED]++;
-		printf("sm8750-sleep: suspend %u aborted: CPUs %#x %s\n", n, missing, abort_why);
+		const int why = cancelled ? SM8750_WAKE_CANCELLED : SM8750_WAKE_ABORTED;
+		if (cancelled) {
+			printf("sm8750-sleep: suspend %u cancelled during the park by %s (%s): the CPUs released, nothing suspended\n", n,
+			    cancel_who, cancel_why);
+		} else {
+			sm8750_sleep_aborts++;
+			printf("sm8750-sleep: suspend %u aborted: CPUs %#x %s\n", n, missing, abort_why);
+		}
+		sm8750_sleep_last_reason = why;
+		sm8750_sleep_reasons[why]++;
+		sm8750_cancel_end();
 		thread_bind(prev);
 		thread_block(THREAD_CONTINUE_NULL);
 		sm8750_wdt_window();
-		return SM8750_WAKE_ABORTED;
+		return why;
 	}
 	if (quiesce != NULL) {
 		quiesce();
@@ -1385,6 +1650,7 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
 	if (stuck != 0) {
 		panic("sm8750-sleep: CPUs %#x did not come back from the park after suspend %u", stuck, n);
 	}
+	sm8750_cancel_end();   /* k27 0064 */
 	sm8750_wdt_window();
 	return reason;
 }
@@ -1423,6 +1689,7 @@ sm8750_sleep_system_up(void (*request_sleep)(void))
 		return;
 	}
 	sm8750_sleep_request = request_sleep;
+	sm8750_cancel_end();   /* k27 0064: awake: no suspend in progress */
 	sm8750_park_setup();
 	if (sm8750_sleep_test_s == 0 || sm8750_sleep_tests >= sm8750_sleep_test_count) {
 		return;
@@ -1447,9 +1714,15 @@ sm8750_sleep_format(char *buf, size_t len)
 	for (int r = 2; r < (int)(sizeof(sm8750_wake_names) / sizeof(sm8750_wake_names[0])) && n < len; r++) {
 		n += (size_t)snprintf(buf + n, len - n, " %s %llu", sm8750_wake_names[r], sm8750_sleep_reasons[r]);
 	}
+	if (n < len) {   /* k27 0064: the drivers' cancels; the island live or as read at boot */
+		n += (size_t)snprintf(buf + n, len - n, "; driver cancels %s (%llu cancelled, %llu refused); ", sm8750_sleep_cancel_on == 1 ?
+		    "on" : "off", sm8750_cancel.total, sm8750_cancel.refused);
+	}
 	if (n < len) {
-		n += (size_t)snprintf(buf + n, len - n, "; LLCC island %s; rpmh ", sm8750_llcc_island < 0 ? "not read" :
-		    sm8750_llcc_island ? "reserved" : "not reserved");
+		n += sm8750_llcc_line(buf + n, len - n);
+	}
+	if (n < len) {
+		n += (size_t)snprintf(buf + n, len - n, "; rpmh ");
 	}
 	if (n < len) {
 		n += sm8750_rpmh_line(buf + n, len - n);
@@ -1478,6 +1751,8 @@ sm8750_sleep_init(void)
 	PE_parse_boot_argn("sm8750-sleep-wdt", &sm8750_sleep_wdt, sizeof(sm8750_sleep_wdt));
 	PE_parse_boot_argn("sm8750-sleep-test", &sm8750_sleep_test_s, sizeof(sm8750_sleep_test_s));
 	PE_parse_boot_argn("sm8750-sleep-test-count", &sm8750_sleep_test_count, sizeof(sm8750_sleep_test_count));
+	PE_parse_boot_argn("sm8750-sleep-cancel", &sm8750_sleep_cancel_on, sizeof(sm8750_sleep_cancel_on));            /* k27 0064 */
+	PE_parse_boot_argn("sm8750-sleep-cancel-test", &sm8750_sleep_cancel_test, sizeof(sm8750_sleep_cancel_test));
 	if (sm8750_sleep_poll_ms < 20) {
 		sm8750_sleep_poll_ms = 20;
 	} else if (sm8750_sleep_poll_ms > 1000) {
@@ -1487,6 +1762,7 @@ sm8750_sleep_init(void)
 		sm8750_sleep_max_s = 30;                   /* an unattended test always comes back */
 	}
 	sm8750_pm_probe();
+	sm8750_llcc_live_init();   /* k27 0064 */
 	const uint32_t level = sm8750_sleep_level();
 	sm8750_pm_domains_setup((int)level);
 	sm8750_wdt_call = thread_call_allocate_with_options(sm8750_wdt_tick, NULL, THREAD_CALL_PRIORITY_KERNEL_HIGH,
@@ -1496,6 +1772,17 @@ sm8750_sleep_init(void)
 	    "2 cover open, 4 usb, 8 volume-down, 16 keyboard), poll %u ms%s\n", sm8750_idle_e[level].name,
 	    sm8750_osi ? "OS-initiated" : "platform-coordinated", sm8750_sleep_wake, sm8750_sleep_poll_ms,
 	    sm8750_sleep_test_s ? ", test sleeps (sm8750-sleep-test)" : "");
+	if (sm8750_llcc_live && sm8750_sleep_state >= 3 && level < 3) {
+		printf("sm8750-sleep: ss3 while suspended once the LLCC island reads reserved at a suspend's entry (sm8750-llcc-island-live=1)\n");
+	}
+	if (sm8750_sleep_cancel_on == 1) {   /* k27 0064 */
+		printf("sm8750-sleep: a driver may cancel the suspend in progress (sm8750-sleep-cancel=1): during its kOff or PreSleep, "
+		    "IOPMrootDomain's \"sm8750-sleep-cancel\" or sm8750_s2idle_cancel()\n");
+	}
+	if (sm8750_sleep_cancel_test != 0) {
+		printf("sm8750-sleep: sm8750-sleep-cancel-test=%u: suspend %u is cancelled at its PreSleep by the kernel's test caller%s\n",
+		    sm8750_sleep_cancel_test, sm8750_sleep_cancel_test, sm8750_sleep_cancel_on == 1 ? "" : " (refused: sm8750-sleep-cancel=0)");
+	}
 }
 STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, sm8750_sleep_init);
 /* ==== k27 0062 end ==== */
@@ -1573,5 +1860,23 @@ sm8750_sleep_system_up(void (*request_sleep)(void) __unused)
 {
 }
 /* ==== k27 0062 stubs end ==== */
+
+/* ==== k27 0064 stubs ==== */
+int
+sm8750_s2idle_cancel(const char *who __unused, const char *why __unused)
+{
+	return 1;   /* SM8750_CANCEL_OFF */
+}
+
+void
+sm8750_s2idle_cancel_window(bool fresh __unused)
+{
+}
+
+bool
+sm8750_s2idle_cancel_test_due(void)
+{
+	return false;
+}
 
 #endif /* defined(XNU_VM_GUEST) */
