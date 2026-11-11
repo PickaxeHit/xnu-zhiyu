@@ -672,7 +672,10 @@ STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, sm8750_cpuidle_init);
  *      Mac; the calendar is advanced by clock_wakeup_calendar through sm8750_s2idle_take_wake_utc), the others released and
  *      their timers resynced, and IOPMrootDomain's normal wake (drivers up, a full wake for a user wake source).
  * The Gunyah watchdog (32 s bite) is armed from entry, pinged by the loop every 5 s, and kept for 240 s after wake: a hang
- * anywhere in that path resets the tablet instead of leaving it dark (sm8750-sleep-wdt=0 turns this off).
+ * anywhere in that path resets the tablet instead of leaving it dark (sm8750-sleep-wdt=0 turns this off). Since k27 0063 the
+ * watchdog has one owner (machine_routines.c sm8750_watchdog_*): this path holds it from the entry to the end of the wake
+ * window, and the loop pings it whoever holds it (0056's erhai-reset-after, 0063's erhai-boot-guard), as their thread calls
+ * are frozen with everything else.
  *
  * What this does not do: the RPMh sleep votes. CX collapse and DDR self-refresh need every APPS vote dropped by its driver
  * before the system state (the RSC replays its sleep set only when the CPU subsystem goes down), and the LLCC island slice
@@ -685,11 +688,7 @@ STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, sm8750_cpuidle_init);
 #include <kern/timer_queue.h>
 #include <arm/cpu_internal.h>
 #include <arm/commpage/commpage.h>
-
-#define GH_WDT_CONTROL          0x86000005ULL
-#define GH_WDT_PING             0x86000007ULL
-#define GH_WDT_SET_TIME         0x86000008ULL
-
+#include <arm64/sm8750_guard_policy.h>
 
 #define ICC_IAR1_EL1            "S3_0_C12_C12_0"
 #define ICC_EOIR1_EL1           "S3_0_C12_C12_1"
@@ -713,7 +712,6 @@ static uint32_t sm8750_sleep_wake = SM8750_SRC_POWER; /* sm8750-sleep-wake */
 static uint32_t sm8750_sleep_max_s;                /* sm8750-sleep-max: wake after S s (0 never) */
 static uint32_t sm8750_sleep_wdt = 1;              /* sm8750-sleep-wdt */
 static uint32_t sm8750_sleep_test_s, sm8750_sleep_test_count = 1;
-static bool sm8750_sleep_reset_after;              /* erhai-reset-after (k27 0056) owns the watchdog */
 
 static volatile uint32_t *sm8750_spmi_core, *sm8750_spmi_cnfg, *sm8750_spmi_obsv;
 static uint32_t sm8750_spmi_count;
@@ -913,35 +911,26 @@ sm8750_wake_poll(struct sm8750_pm_wake *b)
 	    (b->src & SM8750_SRC_KEYBOARD) ? sm8750_kbd_status[3] : 0, usb_ok, misc);
 }
 
-/* ---- the Gunyah watchdog across the suspend (SMCCC vendor-hypervisor calls, as k27 0056) ---- */
+/* ---- the Gunyah watchdog across the suspend: a holder of k27 0063's owner (machine_routines.c sm8750_watchdog_*) ---- */
 
+/* At the entry: this path's hold (unless sm8750-sleep-wdt=0); the watchdog is on for the suspend when anyone holds it. */
 static void
 sm8750_wdt_arm(void)
 {
-	if (sm8750_wdt_on) {
-		return;
+	if (sm8750_sleep_wdt) {
+		(void)sm8750_watchdog_hold(SM8750_WDT_SLEEP);
 	}
-	if (sm8750_sleep_reset_after) {
-		sm8750_wdt_on = true;   /* k27 0056 armed it at boot and pings it from a thread call, which does not run while frozen */
-		return;
-	}
-	if (!sm8750_sleep_wdt) {
-		return;
-	}
-	if ((int64_t)sm8750_pm_call(GH_WDT_SET_TIME, 30000, 32000, 0) == 0 && (int64_t)sm8750_pm_call(GH_WDT_CONTROL, 3, 0, 0) == 0) {
-		sm8750_wdt_on = true;
-	}
+	sm8750_wdt_on = sm8750_watchdog_enabled();
 }
 
+/* Any context (the loop pings with interrupts masked); a no-op while nobody holds it. */
 static inline void
 sm8750_wdt_ping(void)
 {
-	if (sm8750_wdt_on) {
-		(void)sm8750_pm_call(GH_WDT_PING, 0, 0, 0);
-	}
+	sm8750_watchdog_ping();
 }
 
-/* After a wake: pinged every 10 s for 240 s, then off again unless erhai-reset-after keeps it (and pings it itself). */
+/* After a wake: pinged every 10 s for 240 s, then this path's hold ends; the watchdog stays on while 0056 or the guard hold it. */
 static void
 sm8750_wdt_tick(thread_call_param_t p0 __unused, thread_call_param_t p1 __unused)
 {
@@ -952,10 +941,11 @@ sm8750_wdt_tick(thread_call_param_t p0 __unused, thread_call_param_t p1 __unused
 		thread_call_enter_delayed(sm8750_wdt_call, deadline);
 		return;
 	}
-	if (sm8750_wdt_on && !sm8750_sleep_reset_after) {
-		(void)sm8750_pm_call(GH_WDT_CONTROL, 2, 0, 0);
+	if (sm8750_wdt_on) {
+		sm8750_watchdog_release(SM8750_WDT_SLEEP);
 		sm8750_wdt_on = false;
-		printf("sm8750-sleep: the wake went through: the Gunyah watchdog is off again\n");
+		printf("sm8750-sleep: the wake went through: %s\n", sm8750_watchdog_enabled() ?
+		    "the Gunyah watchdog stays on (held by erhai-reset-after or erhai-boot-guard)" : "the Gunyah watchdog is off again");
 	}
 }
 
@@ -1246,16 +1236,16 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
 	const int level = (int)sm8750_sleep_level();
 	struct sm8750_pm_wake base;
 	sm8750_wake_baseline(&base);
+	sm8750_wdt_arm();
 	printf("sm8750-sleep: suspend %u: CPUs down to %s, wake on%s%s%s%s%s%s, poll %u ms, watchdog %s\n", n,
 	    sm8750_idle_e[level].name, base.src & SM8750_SRC_POWER ? " power-key" : "", base.src & SM8750_SRC_LID ? " cover-open" : "",
 	    base.src & SM8750_SRC_KEYBOARD ? " keyboard" : "", base.src & SM8750_SRC_USB ? " usb" : "",
 	    base.src & SM8750_SRC_VOLUME_DOWN ? " volume-down" : "", sm8750_sleep_max_s ? " timer" : "", sm8750_sleep_poll_ms,
-	    sm8750_sleep_wdt ? "armed (32 s bite)" : "off");
+	    sm8750_wdt_on ? "armed (32 s bite)" : "off");
 	if (sm8750_sleep_max_s) {
 		printf("sm8750-sleep: automatic wake after %u s (sm8750-sleep-max)\n", sm8750_sleep_max_s);
 	}
 	sm8750_rpmh_log("entry", n);
-	sm8750_wdt_arm();
 
 	/* 1. park the others */
 	uint32_t want = 0;
@@ -1473,7 +1463,7 @@ sm8750_sleep_format(char *buf, size_t len)
 static void
 sm8750_sleep_init(void)
 {
-	uint32_t on = 0, reset_after = 0;
+	uint32_t on = 0;
 	if (!PE_parse_boot_argn("sm8750-sleep", &on, sizeof(on)) || on != 1) {
 		return;
 	}
@@ -1488,7 +1478,6 @@ sm8750_sleep_init(void)
 	PE_parse_boot_argn("sm8750-sleep-wdt", &sm8750_sleep_wdt, sizeof(sm8750_sleep_wdt));
 	PE_parse_boot_argn("sm8750-sleep-test", &sm8750_sleep_test_s, sizeof(sm8750_sleep_test_s));
 	PE_parse_boot_argn("sm8750-sleep-test-count", &sm8750_sleep_test_count, sizeof(sm8750_sleep_test_count));
-	sm8750_sleep_reset_after = PE_parse_boot_argn("erhai-reset-after", &reset_after, sizeof(reset_after)) && reset_after != 0;
 	if (sm8750_sleep_poll_ms < 20) {
 		sm8750_sleep_poll_ms = 20;
 	} else if (sm8750_sleep_poll_ms > 1000) {

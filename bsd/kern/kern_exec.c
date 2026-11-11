@@ -2794,6 +2794,13 @@ cleanup_rosetta_fp:
 			printf("exec: pid %d %s\n", proc_getpid(p), p->p_comm);
 		}
 	}
+#if defined(XNU_VM_GUEST) && defined(__arm64__)
+	/* piano (k27 0063): erhai-boot-guard's milestone, the exec of erhai-boot-guard-exec (launchd unless given) */
+	{
+		extern void erhai_boot_guard_exec(const char *comm);
+		erhai_boot_guard_exec(p->p_comm);
+	}
+#endif
 
 #if CONFIG_DTRACE
 	dtrace_proc_exec(p);

@@ -169,6 +169,23 @@ SYSCTL_PROC(_machdep, OID_AUTO, sm8750_sleep,
     CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED,
     0, 0, sysctl_sm8750_sleep, "A",
     "sm8750-sleep: suspend-to-idle state and counters");
+
+/* piano (k27 0063): the boot guard: armed or healthy, the restart reason, the watchdog (UniXNU-piano docs/boot-guard.md) */
+extern size_t erhai_boot_guard_format(char *buf, size_t len);
+
+static int
+sysctl_erhai_boot_guard SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2, oidp)
+	char buf[384];
+	size_t n = erhai_boot_guard_format(buf, sizeof(buf));
+	return SYSCTL_OUT(req, buf, n + 1);
+}
+
+SYSCTL_PROC(_machdep, OID_AUTO, erhai_boot_guard,
+    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    0, 0, sysctl_erhai_boot_guard, "A",
+    "erhai-boot-guard: armed/healthy, the restart reason, the watchdog and its pings");
 #endif /* defined(XNU_VM_GUEST) */
 
 #if defined(HAS_IPI)

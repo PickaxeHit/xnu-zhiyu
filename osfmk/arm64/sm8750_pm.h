@@ -1,7 +1,8 @@
 /*
  * piano (k27 0061, 0062): CPU idle through PSCI CPU_SUSPEND, and system sleep as suspend-to-idle, for the native k27 on the
  * Xiaomi Pad 8 Pro (SM8750, EL1 under Gunyah). UniXNU-piano docs/power.md has the design, the facts it rests on and the test
- * plan; nothing here runs unless sm8750-cpuidle, sm8750-sleep (or sm8750-pm-probe) is set.
+ * plan; nothing here runs unless sm8750-cpuidle, sm8750-sleep (or sm8750-pm-probe) is set. k27 0063 adds the watchdog's owner and
+ * the boot guard (machine_routines.c, UniXNU-piano docs/boot-guard.md).
  */
 #ifndef _ARM64_SM8750_PM_H_
 #define _ARM64_SM8750_PM_H_
@@ -45,6 +46,20 @@ int sm8750_s2idle_last_reason(void);
 bool sm8750_s2idle_take_wake_utc(unsigned long *secs, unsigned int *usecs);
 /* IOPMrootDomain, once boot completed and after every wake: the park threads, sm8750-sleep-test's next request. */
 void sm8750_sleep_system_up(void (*request_sleep)(void));
+
+/*
+ * k27 0063: the Gunyah watchdog's one owner (machine_routines.c). WHO is a SM8750_WDT_* of sm8750_guard_policy.h; the first holder
+ * enables it (bite 32 s after the last ping), the last one out disables it. hold returns whether it is enabled; ping is a
+ * no-op while it is off and safe with interrupts masked. Native only (the SMC conduit).
+ */
+bool sm8750_watchdog_hold(uint32_t who);
+void sm8750_watchdog_release(uint32_t who);
+void sm8750_watchdog_ping(void);
+bool sm8750_watchdog_enabled(void);
+uint32_t sm8750_watchdog_holders(void);
+/* k27 0063: erhai-boot-guard. kern_exec's hook for its milestone (every exec's p_comm); machdep.erhai_boot_guard (string). */
+void erhai_boot_guard_exec(const char *comm);
+size_t erhai_boot_guard_format(char *buf, size_t len);
 __END_DECLS
 
 #define SM8750_WAKE_NONE         0
