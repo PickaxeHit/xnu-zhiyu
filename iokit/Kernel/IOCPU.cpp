@@ -253,6 +253,58 @@ OSMetaClassDefineReservedUnused(IOCPU, 7);
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 #if !USE_APPLEARMSMP
+#if defined(XNU_VM_GUEST) && defined(__arm64__)
+/*
+ * piano (k27 0062): sm8750-sleep=1. ArmCpu cannot take a CPU down and bring it back (its haltCPU spins in WFI on the calling CPU,
+ * its initCPU(false) panics) and this board's arm64_prepare_for_sleep never returns, so the stock sequence below would hang the
+ * tablet at the first haltCPU. Instead the system sleeps here as suspend-to-idle (osfmk/arm64/sm8750_pm.c): the drivers are down
+ * already (IOPMrootDomain's power tree), the other CPUs are parked in a PSCI idle state, the boot CPU idles until a wake source,
+ * and the same platform actions, trace points and the sleep/wake watchdog bracket it as on a Mac.
+ */
+#include <IOKit/IOPlatformActions.h>
+extern "C" bool sm8750_sleep_enabled(void);
+extern "C" int sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void));
+extern "C" const char *sm8750_s2idle_reason_name(int reason);
+
+static void
+sm8750_quiesce_actions(void)
+{
+	IOCPURunPlatformQuiesceActions();
+}
+
+static void
+sm8750_active_actions(void)
+{
+	IOCPURunPlatformActiveActions();
+}
+
+static void
+sm8750_sleep_kernel(IOPMrootDomain *rootDomain)
+{
+	printf("IOCPUSleepKernel enter (piano: suspend-to-idle)\n");
+	rootDomain->tracePoint( kIOPMTracePointSleepPlatformActions );
+	IOPlatformActionsPreSleep();
+	rootDomain->tracePoint( kIOPMTracePointSleepCPUs );
+
+	thread_t self = current_thread();
+	integer_t old_pri = thread_kern_get_pri(self);
+	thread_kern_set_pri(self, thread_kern_get_kernel_maxpri());
+
+	rootDomain->tracePoint( kIOPMTracePointSleepPlatformDriver );
+	rootDomain->stop_watchdog_timer();
+
+	int reason = sm8750_s2idle_enter(&sm8750_quiesce_actions, &sm8750_active_actions);
+
+	rootDomain->start_watchdog_timer();
+	rootDomain->tracePoint( kIOPMTracePointWakeCPUs );
+	rootDomain->tracePoint( kIOPMTracePointWakePlatformActions );
+	IOPlatformActionsPostResume();
+
+	thread_kern_set_pri(self, old_pri);
+	printf("IOCPUSleepKernel exit (piano: %s)\n", sm8750_s2idle_reason_name(reason));
+}
+#endif /* defined(XNU_VM_GUEST) && defined(__arm64__) */
+
 void
 IOCPUSleepKernel(void)
 {
@@ -264,6 +316,12 @@ IOCPUSleepKernel(void)
 	IOCPU *bootCPU = NULL;
 	IOPMrootDomain  *rootDomain = IOService::getPMRootDomain();
 
+#if defined(XNU_VM_GUEST) && defined(__arm64__)
+	if (sm8750_sleep_enabled()) {
+		sm8750_sleep_kernel(rootDomain);
+		return;
+	}
+#endif
 	printf("IOCPUSleepKernel enter\n");
 	sched_override_available_cores_for_sleep();
 

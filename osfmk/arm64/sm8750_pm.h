@@ -1,7 +1,7 @@
 /*
- * piano (k27 0061): CPU idle through PSCI CPU_SUSPEND, for the native k27 on the Xiaomi Pad 8 Pro (SM8750, EL1 under Gunyah).
- * UniXNU-piano docs/power.md has the design, the facts it rests on and the test plan; nothing here runs unless sm8750-cpuidle
- * (or sm8750-pm-probe) is set.
+ * piano (k27 0061, 0062): CPU idle through PSCI CPU_SUSPEND, and system sleep as suspend-to-idle, for the native k27 on the
+ * Xiaomi Pad 8 Pro (SM8750, EL1 under Gunyah). UniXNU-piano docs/power.md has the design, the facts it rests on and the test
+ * plan; nothing here runs unless sm8750-cpuidle, sm8750-sleep (or sm8750-pm-probe) is set.
  */
 #ifndef _ARM64_SM8750_PM_H_
 #define _ARM64_SM8750_PM_H_
@@ -33,6 +33,28 @@ int sm8750_cpuidle_set_level(int level);
  */
 int sm8750_cpuidle_latency_hold(uint32_t max_exit_us);
 void sm8750_cpuidle_latency_release(int handle);
+
+/* k27 0062: sm8750-sleep=1. machdep.sm8750_sleep (string). */
+size_t sm8750_sleep_format(char *buf, size_t len);
+bool sm8750_sleep_enabled(void);
+/* IOCPUSleepKernel's suspend-to-idle; QUIESCE/ACTIVE are the kQueueQuiesce/kQueueActive platform actions. A SM8750_WAKE_*. */
+int sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void));
+const char *sm8750_s2idle_reason_name(int reason);
+int sm8750_s2idle_last_reason(void);
+/* clock_wakeup_calendar: the wall time at wake (the calendar plus the time suspended), once after each suspend. */
+bool sm8750_s2idle_take_wake_utc(unsigned long *secs, unsigned int *usecs);
+/* IOPMrootDomain, once boot completed and after every wake: the park threads, sm8750-sleep-test's next request. */
+void sm8750_sleep_system_up(void (*request_sleep)(void));
 __END_DECLS
+
+#define SM8750_WAKE_NONE         0
+#define SM8750_WAKE_ABORTED      1   /* a CPU did not park within 1 s: nothing was suspended */
+#define SM8750_WAKE_POWER_KEY    2
+#define SM8750_WAKE_LID          3   /* the cover opened (hall gpio80 high) */
+#define SM8750_WAKE_USB          4   /* a USB-C attach or detach */
+#define SM8750_WAKE_VOLUME_DOWN  5
+#define SM8750_WAKE_TIMER        6   /* sm8750-sleep-max */
+#define SM8750_WAKE_IRQ          7   /* an interrupt other than the poll timer was pending */
+#define SM8750_WAKE_KEYBOARD     8   /* the keyboard's status line (gpio95, latched by ErhaiKeyboard) */
 
 #endif /* _ARM64_SM8750_PM_H_ */

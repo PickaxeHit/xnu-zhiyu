@@ -529,6 +529,24 @@ enum {
 };
 
 static IOPMrootDomain * gRootDomain;
+
+#if defined(XNU_VM_GUEST) && defined(__arm64__)
+/* piano (k27 0062): suspend-to-idle (osfmk/arm64/sm8750_pm.c, UniXNU-piano docs/power.md) */
+extern "C" bool sm8750_sleep_enabled(void);
+extern "C" int sm8750_s2idle_last_reason(void);
+extern "C" const char *sm8750_s2idle_reason_name(int reason);
+extern "C" void sm8750_sleep_system_up(void (*request_sleep)(void));
+
+/* sm8750-sleep-test: the timed sleep request, as a "Sleep Now" from a power controller would be */
+static void
+sm8750_request_sleep(void)
+{
+	if (gRootDomain != NULL) {
+		gRootDomain->receivePowerNotification(kIOPMSleepNow);
+	}
+}
+#endif
+
 static IORootParent *   gPatriarch;
 static IONotifier *     gSysPowerDownNotifier = NULL;
 static UInt32           gSleepOrShutdownPending = 0;
@@ -3393,6 +3411,26 @@ IOPMrootDomain::powerChangeDone( unsigned long previousPowerState )
 		timeSinceReset = ml_get_time_since_reset();
 		kdebugTrace(kPMLogSystemWake, 0, (uintptr_t)(timeSinceReset >> 32), (uintptr_t) timeSinceReset);
 
+#if defined(XNU_VM_GUEST) && defined(__arm64__)
+		/*
+		 * piano (k27 0062): a suspend-to-idle wake. Every wake source it has is the user's (power key, cover, keyboard, USB-C,
+		 * volume-down) or a test's (sm8750-sleep-max, an interrupt): a full wake, as the dark wake promotion boot-arg does;
+		 * the reason in the wake reason key and claimed as the wake event. An aborted suspend (a CPU did not park) wakes so too.
+		 */
+		bool sm8750_wake = sm8750_sleep_enabled();
+		if (sm8750_wake) {
+			const char *sm8750_reason = sm8750_s2idle_reason_name(sm8750_s2idle_last_reason());
+			char sm8750_name[48];
+			snprintf(sm8750_name, sizeof(sm8750_name), "piano.%s", sm8750_reason);
+			setProperty(kIOPMRootDomainWakeReasonKey, sm8750_name);
+			setProperty("sm8750-wake-reason", sm8750_reason);
+			claimSystemWakeEvent(this, kIOPMWakeEventSource, sm8750_name, NULL);
+			wranglerTickled = true;
+			fullWakeReason = kFullWakeReasonLocalUser;
+			requestUserActive(this, sm8750_name);
+			sm8750_sleep_system_up(&sm8750_request_sleep);
+		} else
+#endif
 		if ((gDarkWakeFlags & kDarkWakeFlagPromotionMask) == kDarkWakeFlagPromotionEarly) {
 			wranglerTickled = true;
 			fullWakeReason = kFullWakeReasonLocalUser;
@@ -8505,7 +8543,17 @@ IOPMrootDomain::dispatchPowerEvent(
 					DLOG("Clearing gSleepDisabledFlag due to test_sleep_in_vm boot-arg\n");
 					gSleepDisabledFlag = 0;
 				}
+#if defined(XNU_VM_GUEST) && defined(__arm64__)
+				/* piano (k27 0062): every native ADT says sleep-disabled 1; sm8750-sleep=1 alone makes system sleep possible */
+				if (gSleepDisabledFlag && sm8750_sleep_enabled()) {
+					IOLog("sm8750-sleep: the ADT's sleep-disabled is overridden (sm8750-sleep=1): system sleep is suspend-to-idle\n");
+					gSleepDisabledFlag = 0;
+				}
+#endif
 			}
+#if defined(XNU_VM_GUEST) && defined(__arm64__)
+			sm8750_sleep_system_up(&sm8750_request_sleep);
+#endif
 
 			if (lowBatteryCondition || thermalEmergencyState) {
 				if (lowBatteryCondition) {

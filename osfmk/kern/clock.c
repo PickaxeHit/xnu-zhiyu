@@ -1294,6 +1294,15 @@ clock_wakeup_calendar_legacy(void)
 		/*
 		 * Get UTC time and corresponding sys time
 		 */
+#if defined(XNU_VM_GUEST) && defined(__arm64__)
+		/*
+		 * piano (k27 0062): after a suspend-to-idle the time asleep is known exactly (the architected counter runs through it,
+		 * mach_absolute_time() was moved back by it): the calendar plus that, rather than the platform's RTC, which answers 0
+		 * without sm8750-rtc (k27 0060) and has a 1 s resolution with it.
+		 */
+		extern bool sm8750_s2idle_take_wake_utc(unsigned long *secs, unsigned int *usecs);
+		if (!sm8750_s2idle_take_wake_utc(&wake_sec, &wake_usec))
+#endif
 		PEGetUTCTimeOfDay(&wake_sec, &wake_usec);
 		wake_abs = mach_absolute_time();
 		absolutetime_to_microtime(wake_abs, &wake_sys_sec, &wake_sys_usec);

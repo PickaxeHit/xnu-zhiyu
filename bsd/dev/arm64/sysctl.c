@@ -152,6 +152,23 @@ SYSCTL_PROC(_machdep, OID_AUTO, sm8750_cpuidle_level,
     CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     0, 0, sysctl_sm8750_cpuidle_level, "I",
     "sm8750-cpuidle: the deepest level in force (0 WFI .. the boot argument's level)");
+
+/* piano (k27 0062): suspend-to-idle, its count, last duration and wake reasons */
+extern size_t sm8750_sleep_format(char *buf, size_t len);
+
+static int
+sysctl_sm8750_sleep SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2, oidp)
+	char buf[512];
+	size_t n = sm8750_sleep_format(buf, sizeof(buf));
+	return SYSCTL_OUT(req, buf, n + 1);
+}
+
+SYSCTL_PROC(_machdep, OID_AUTO, sm8750_sleep,
+    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED,
+    0, 0, sysctl_sm8750_sleep, "A",
+    "sm8750-sleep: suspend-to-idle state and counters");
 #endif /* defined(XNU_VM_GUEST) */
 
 #if defined(HAS_IPI)
