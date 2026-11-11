@@ -125,6 +125,10 @@ extern kern_return_t    copypv(
 #endif /* HAS_MTE */
 
 extern boolean_t pmap_has_managed_page(ppnum_t first, ppnum_t last);
+#if defined(__arm64__)
+/* A page of DRAM outside the managed span becomes a managed page, mapped in the physical aperture. */
+extern kern_return_t pmap_adopt_outside_page(ppnum_t pn);
+#endif /* defined(__arm64__) */
 
 #if HAS_MTE
 extern bool pmap_is_tagged_page(ppnum_t);

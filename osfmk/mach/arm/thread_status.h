@@ -345,6 +345,12 @@ typedef _STRUCT_ARM_LEGACY_DEBUG_STATE arm_debug_state_t;
 #define HAS_ADD_SAVED_STATE_PC          1
 #endif
 
+/* Platform memory probes recover from refused loads in RELEASE kernels too. */
+#ifndef HAS_ADD_SAVED_STATE_PC
+#define HAS_ADD_SAVED_STATE_PC          1
+#endif
+
+
 
 static inline boolean_t
 is_thread_state32(const arm_unified_thread_state_t *its)

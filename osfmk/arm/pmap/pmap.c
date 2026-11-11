@@ -499,6 +499,11 @@ SIMPLE_LOCK_DECLARE(phys_backup_lock, 0);
 
 SECURITY_READ_ONLY_LATE(pmap_paddr_t)   vm_first_phys = (pmap_paddr_t) 0;
 SECURITY_READ_ONLY_LATE(pmap_paddr_t)   vm_last_phys = (pmap_paddr_t) 0;
+/* Memory outside the managed span (pmap_data.h): its range, the index of its first page's entries, its adopted pages. */
+SECURITY_READ_ONLY_LATE(pmap_paddr_t)   vm_outside_first_phys = (pmap_paddr_t) 0;
+SECURITY_READ_ONLY_LATE(pmap_paddr_t)   vm_outside_last_phys = (pmap_paddr_t) 0;
+SECURITY_READ_ONLY_LATE(unsigned int)   vm_outside_first_index = UINT_MAX;
+SECURITY_READ_ONLY_LATE(uint64_t *)     vm_outside_valid = NULL;
 
 SECURITY_READ_ONLY_LATE(boolean_t)      pmap_initialized = FALSE;       /* Has pmap_init completed? */
 
@@ -1550,7 +1555,7 @@ pmap_set_xprr_perm(
 {
 	pvh_assert_locked(pai);
 
-	const vm_offset_t kva = phystokv(vm_first_phys + (pmap_paddr_t)ptoa(pai));
+	const vm_offset_t kva = phystokv(pai_to_pa(pai));
 	pt_entry_t * const ptep = pmap_pte(kernel_pmap, kva);
 
 	pmap_set_pte_xprr_perm(ptep, expected_perm, new_perm);
@@ -2868,7 +2873,8 @@ pmap_init(
 	 *	structures for pages we allocate to be page tables in
 	 *	pmap_expand().
 	 */
-	_vm_object_allocate(mem_size, pmap_object, VM_MAP_SERIAL_SPECIAL);
+	/* A page's offset in the object is its index in the per-page tables: the span's pages, then those outside it. */
+	_vm_object_allocate(mem_size + (vm_outside_last_phys - vm_outside_first_phys), pmap_object, VM_MAP_SERIAL_SPECIAL);
 	pmap_object->copy_strategy = MEMORY_OBJECT_COPY_NONE;
 
 	/*
@@ -2989,9 +2995,9 @@ pmap_assert_free(ppnum_t ppnum)
 		pmap_t pmap = ptep_get_pmap(first_ptep);
 		const char *type = (pmap == kernel_pmap) ? "Kernel" : "User";
 
-		panic("%s: Found at least one mapping to %#llx. First PTEP (%p) is a "
-		    "%s CPU mapping (pmap: %p)",
-		    __func__, (uint64_t)pa, first_ptep, type, pmap);
+		panic("%s: Found at least one mapping to 0x%llx. First PTEP (%p) is a "
+		    "%s CPU mapping (pmap: %p) pte 0x%llx pai %u",
+		    __func__, (uint64_t)pa, first_ptep, type, pmap, (unsigned long long)*first_ptep, pai);
 	}
 }
 #endif /* MACH_ASSERT */
@@ -4187,7 +4193,7 @@ pmap_set_ptov_ap(unsigned int pai __unused, unsigned int ap __unused, boolean_t 
 {
 #if __ARM_PTE_PHYSMAP__
 	pvh_assert_locked(pai);
-	vm_offset_t kva = phystokv(vm_first_phys + (pmap_paddr_t)ptoa(pai));
+	vm_offset_t kva = phystokv(pai_to_pa(pai));
 	pt_entry_t *pte_p = pmap_pte(kernel_pmap, kva);
 
 	pt_entry_t tmplate = *pte_p;
@@ -4244,6 +4250,11 @@ pmap_remove_range_options(
 	}
 
 	if (__improbable((pmap == kernel_pmap) && (va >= physmap_base) && (va < physmap_end))) {
+		panic("%s: attempt to remove mappings from the physical aperture for va: %p", __func__, (const void *) va);
+	}
+	/* The aperture's addresses of the memory outside the managed span (arm_vm_init.c) likewise. */
+	extern const vm_map_address_t arm_vm_outside_va, arm_vm_outside_va_end;
+	if (__improbable((pmap == kernel_pmap) && (va >= arm_vm_outside_va) && (va < arm_vm_outside_va_end))) {
 		panic("%s: attempt to remove mappings from the physical aperture for va: %p", __func__, (const void *) va);
 	}
 
@@ -7883,10 +7894,68 @@ pmap_has_managed_page(ppnum_t first, ppnum_t last)
 		return FALSE;
 	}
 	if (ptoa(last) < vm_first_phys) {
+		/* Below the span only the adopted pages of the memory outside it are managed. */
+		for (ppnum_t pn = first; pn <= last; pn++) {
+			if (ptoa(pn) >= vm_outside_last_phys) {
+				break;
+			}
+			if (pa_valid(ptoa(pn))) {
+				return TRUE;
+			}
+		}
 		return FALSE;
 	}
 
 	return TRUE;
+}
+
+/*
+ * Make one page of the memory outside the managed span a kernel-managed page: map it in the physical aperture, as
+ * the span's own pages are (kernel read-write, never executable), then mark it. The caller owns the page: nothing
+ * maps it, and it is not handed to the VM before this returns. Not for pages the firmware keeps.
+ */
+kern_return_t
+pmap_adopt_outside_page(ppnum_t pn)
+{
+	const pmap_paddr_t pa = ptoa(pn);
+
+	if ((pa < vm_outside_first_phys) || (pa >= vm_outside_last_phys)) {
+		return KERN_INVALID_ARGUMENT;
+	}
+	const unsigned int page = (unsigned int)atop(pa - vm_outside_first_phys);
+	const uint64_t bit = 1ULL << (page % 64);
+	if (os_atomic_load(&vm_outside_valid[page / 64], relaxed) & bit) {
+		return KERN_ALREADY_IN_SET;
+	}
+
+	const vm_map_address_t va = phystokv(pa);
+	const pt_attr_t * const pt_attr = pmap_get_pt_attr(kernel_pmap);
+	pt_entry_t *ptep;
+
+	while ((ptep = pmap_pte(kernel_pmap, va)) == PT_ENTRY_NULL) {
+		const kern_return_t kr = pmap_expand(kernel_pmap, va, 0, pt_attr_leaf_level(pt_attr));
+		if (kr != KERN_SUCCESS) {
+			return kr;
+		}
+	}
+	if (__improbable(*ptep != ARM_PTE_EMPTY)) {
+		panic("%s: aperture address %p of page 0x%x is mapped: 0x%llx", __func__, (void *)va, pn, (unsigned long long)*ptep);
+	}
+	pt_entry_t pte = pa_to_pte(pa) | ARM_PTE_TYPE_VALID | ARM_PTE_AF | ARM_PTE_SH(SH_OUTER_MEMORY) |
+	    ARM_PTE_ATTRINDX(CACHE_ATTRINDX_DEFAULT) | ARM_PTE_AP(AP_RWNA) | ARM_PTE_NX | ARM_PTE_PNX;
+#if __ARM_KERNEL_PROTECT__
+	pte |= ARM_PTE_NG;
+#endif /* __ARM_KERNEL_PROTECT__ */
+	write_pte_strong(ptep, pte);
+	/* The loader's map called the page free; a load the system refuses says it is another owner's. */
+	extern bool ml_memory_probe(vm_offset_t va);
+	if (!ml_memory_probe(va)) {
+		write_pte_strong(ptep, ARM_PTE_EMPTY);
+		flush_mmu_tlb_region(va, PAGE_SIZE);
+		return KERN_PROTECTION_FAILURE;
+	}
+	os_atomic_or(&vm_outside_valid[page / 64], bit, release);
+	return KERN_SUCCESS;
 }
 
 /*

@@ -634,8 +634,11 @@ pmap_data_bootstrap(void)
 	const uint32_t num_ptd_pages = ptd_root_table_n_ptds / ptd_per_page;
 	vm_size_t ptd_root_table_size = num_ptd_pages * PAGE_SIZE;
 
-	/* Number of VM pages that span all of kernel-managed memory. */
-	unsigned int npages = (unsigned int)atop(mem_size);
+	/* Number of VM pages that span all of kernel-managed memory, then those of the memory outside the span. */
+	extern pmap_paddr_t arm_vm_outside_base, arm_vm_outside_end;
+	const unsigned int outside_pages = (unsigned int)atop(arm_vm_outside_end - arm_vm_outside_base);
+	unsigned int npages = (unsigned int)atop(mem_size) + outside_pages;
+	const vm_size_t outside_valid_size = ((outside_pages + 63) / 64) * sizeof(uint64_t);
 
 	/* The pv_head_table and pp_attr_table both have one entry per VM page. */
 	const vm_size_t pp_attr_table_size = npages * sizeof(pp_attr_t);
@@ -666,7 +669,16 @@ pmap_data_bootstrap(void)
 	const pmap_paddr_t pmap_struct_start = avail_start;
 
 	pp_attr_table = (pp_attr_t *)phystokv(avail_start);
-	avail_start = PMAP_ALIGN(avail_start + pp_attr_table_size, __alignof(pmap_io_range_t));
+	avail_start = PMAP_ALIGN(avail_start + pp_attr_table_size, __alignof(uint64_t));
+
+	/* One bit a page of the memory outside the span: set when the page is adopted. Cleared with the tables below. */
+	if (outside_pages != 0) {
+		vm_outside_valid = (uint64_t *)phystokv(avail_start);
+		vm_outside_first_phys = arm_vm_outside_base;
+		vm_outside_last_phys = arm_vm_outside_end;
+		vm_outside_first_index = (unsigned int)atop(mem_size);
+	}
+	avail_start = PMAP_ALIGN(avail_start + outside_valid_size, __alignof(pmap_io_range_t));
 
 	io_attr_table = (pmap_io_range_t *)phystokv(avail_start);
 
@@ -1235,7 +1247,7 @@ pmap_enqueue_pages(vm_page_t list)
 
 	_vm_page_list_foreach_consume(mem, &list) {
 		const vm_object_offset_t offset =
-		    (vm_object_offset_t) ((ptoa(VM_PAGE_GET_PHYS_PAGE(mem))) - gPhysBase);
+		    (vm_object_offset_t) ptoa_64(pa_index(ptoa(VM_PAGE_GET_PHYS_PAGE(mem))));
 
 		vm_page_insert_internal(mem, pmap_object, offset,
 		    VM_KERN_MEMORY_PTE, VMPI_NONE, &delayed_acct);
@@ -1553,7 +1565,7 @@ pmap_pages_free(pmap_paddr_t pa, __assert_only unsigned size)
 		 * Remove the page from the pmap's VM object and return it back to the
 		 * VM's global free list of pages.
 		 */
-		mem = vm_page_lookup(pmap_object, (pa - gPhysBase));
+		mem = vm_page_lookup(pmap_object, (vm_object_offset_t)ptoa_64(pa_index(pa)));
 		assert(mem != VM_PAGE_NULL);
 		assert(VM_PAGE_WIRED(mem));
 		vm_page_lock_queues();
@@ -2626,7 +2638,7 @@ pmap_remove_pv(
 	}
 #endif /* PVH_FLAG_EXEC */
 	if (__improbable((pvh_flags & PVH_FLAG_FLUSH_NEEDED) && pvh_test_type(pvh, PVH_TYPE_NULL))) {
-		pmap_flush_noncoherent_page((pmap_paddr_t)ptoa(pai) + vm_first_phys);
+		pmap_flush_noncoherent_page(pai_to_pa(pai));
 	}
 
 	*is_internal_p = is_internal;

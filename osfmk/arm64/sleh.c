@@ -607,6 +607,16 @@ arm64_platform_error(arm_saved_state_t *state, uint64_t esr, vm_offset_t far, pl
 	kernel_integrity_error_handler(esr, far);
 #endif
 
+	/*
+	 * A probe of memory that may not be the kernel's (ml_memory_probe): the refused load is skipped and
+	 * the probe reports it.
+	 */
+	extern bool ml_memory_probe_fault(void);
+	if ((source == PLAT_ERR_SRC_SYNC) && ml_memory_probe_fault()) {
+		add_saved_state_pc(state, 4);
+		return;
+	}
+
 	(void)source;
 	cpu_data_t *cdp = getCpuDatap();
 
@@ -2856,6 +2866,11 @@ handle_kernel_abort(arm_saved_state_t *state, uint64_t esr, vm_offset_t fault_ad
 		 */
 		if (__improbable(fault_addr >= physmap_base) && (fault_addr < physmap_end)) {
 			panic_with_thread_kernel_state("Unexpected fault in kernel physical aperture", state);
+		}
+		/* The aperture's addresses of the memory outside the managed span (arm_vm_init.c). */
+		extern const vm_map_address_t arm_vm_outside_va, arm_vm_outside_va_end;
+		if (__improbable(fault_addr >= arm_vm_outside_va) && (fault_addr < arm_vm_outside_va_end)) {
+			panic_with_thread_kernel_state("Unexpected fault in kernel physical aperture (memory outside)", state);
 		}
 		if (__improbable(fault_addr >= gVirtBase && fault_addr < static_memory_end)) {
 			panic_with_thread_kernel_state("Unexpected fault in kernel static region", state);

@@ -387,6 +387,29 @@ SECURITY_READ_ONLY_LATE(static unsigned int)              arm_vm_excluded_count;
 SECURITY_READ_ONLY_LATE(static uint64_t)                  arm_vm_excluded_size;
 
 /*
+ * Memory outside the managed span: DRAM below gPhysBase that is too far from the span for the linear page array (a
+ * second bank tens of gigabytes away). The loader lists its free runs in /chosen/darwinboot-memory-outside as
+ * (base, size) pairs of 64-bit values; /chosen/darwinboot-memory-outside-kept lists what the firmware keeps
+ * inside those runs although its memory map calls it free. The pages of the remaining runs become ordinary VM
+ * pages once the VM is up (ml_adopt_outside_memory), the way pages below the page array do when ml_static_mfree
+ * returns them: a vm_page from the zone, found by page number through the radix tree. Until then the kernel does
+ * not touch them. The span [arm_vm_outside_base, arm_vm_outside_end) covers the runs, aligned to the twig size;
+ * it has one entry in the physical aperture's table, mapped page by page as pages are adopted, and one entry per
+ * page at the end of the pmap's per-page tables. Its addresses [arm_vm_outside_va, arm_vm_outside_va_end) lie below
+ * the kernel's static region, in the part of the kernel's address space the kernel map reserves and never hands out
+ * (VM_MIN_KERNEL_AND_KEXT_ADDRESS up to the first dynamic address): behind the managed span's aperture they came out
+ * of the addresses the kernel map's ranges share, 2 GiB of about 3 GiB on a board with 6 GiB, and allocations failed
+ * with KERN_NO_SPACE. memory-outside=0 leaves the memory alone.
+ */
+#define ARM_VM_OUTSIDE_RANGES 16
+SECURITY_READ_ONLY_LATE(pmap_paddr_t)                   arm_vm_outside_base;
+SECURITY_READ_ONLY_LATE(pmap_paddr_t)                   arm_vm_outside_end;
+SECURITY_READ_ONLY_LATE(vm_map_address_t)               arm_vm_outside_va;
+SECURITY_READ_ONLY_LATE(vm_map_address_t)               arm_vm_outside_va_end;
+SECURITY_READ_ONLY_LATE(static arm_vm_excluded_range_t) arm_vm_outside_table[ARM_VM_OUTSIDE_RANGES];
+SECURITY_READ_ONLY_LATE(static unsigned int)            arm_vm_outside_count;
+
+/*
  * Bounds of the kernelcache; used for accounting.
  */
 SECURITY_READ_ONLY_LATE(vm_offset_t) arm_vm_kernelcache_phys_start;
@@ -593,6 +616,113 @@ arm_vm_excluded_init(boot_args *args)
 	arm_vm_excluded_count = count;
 	avail_start = (table_pa + count * sizeof(*table) + PAGE_MASK) & ~((pmap_paddr_t)PAGE_MASK);
 	arm_vm_excluded_size = arm_vm_excluded_bytes(gPhysBase, span_end);
+}
+
+/* One (base, size) pair of a device tree property; false past its end. */
+static bool
+arm_vm_outside_pair(const uint8_t *pairs, unsigned int pairs_size, unsigned int index, uint64_t *base, uint64_t *end)
+{
+	const unsigned int offset = index * 2 * sizeof(uint64_t);
+	uint64_t size;
+
+	if (pairs == NULL || offset + 2 * sizeof(uint64_t) > pairs_size) {
+		return false;
+	}
+	memcpy(base, pairs + offset, sizeof(*base));
+	memcpy(&size, pairs + offset + sizeof(*base), sizeof(size));
+	*end = *base + size;
+	return true;
+}
+
+/* Add [base, end) to the table of runs, less the reserved ranges from `from` on. */
+static void
+arm_vm_outside_add(uint64_t base, uint64_t end, const uint8_t *reserved, unsigned int reserved_size, unsigned int from)
+{
+	uint64_t r_base, r_end;
+
+	for (unsigned int i = from; arm_vm_outside_pair(reserved, reserved_size, i, &r_base, &r_end); i++) {
+		if (r_end <= r_base || r_end <= base || r_base >= end) {
+			continue;
+		}
+		if (base < r_base) {
+			arm_vm_outside_add(base, r_base, reserved, reserved_size, i + 1);
+		}
+		if (end > r_end) {
+			arm_vm_outside_add(r_end, end, reserved, reserved_size, i + 1);
+		}
+		return;
+	}
+	/* Whole pages only; a page partly outside the run is not the kernel's. */
+	base = (base + PAGE_MASK) & ~((uint64_t)PAGE_MASK);
+	end &= ~((uint64_t)PAGE_MASK);
+	if (base >= end || arm_vm_outside_count >= ARM_VM_OUTSIDE_RANGES) {
+		return;
+	}
+	arm_vm_outside_table[arm_vm_outside_count].base = base;
+	arm_vm_outside_table[arm_vm_outside_count].end = end;
+	arm_vm_outside_count++;
+}
+
+/*
+ * Read the loader's runs of free memory outside the span. Only memory below the span and inside the DRAM the
+ * device tree names counts: the page numbers of such pages lie between pmap_first_pnum and the page array.
+ */
+static void
+arm_vm_outside_init(void)
+{
+	DTEntry chosen;
+	const uint8_t *pairs, *reserved = NULL;
+	unsigned int pairs_size, reserved_size = 0;
+	uint32_t wanted = 1;
+	uint64_t base, end;
+	pmap_paddr_t low = ~(pmap_paddr_t)0, high = 0;
+
+	PE_parse_boot_argn("memory-outside", &wanted, sizeof(wanted));
+	if (!wanted || SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
+	    SecureDTGetProperty(chosen, "darwinboot-memory-outside", (void const **)&pairs, &pairs_size) != kSuccess) {
+		return;
+	}
+	if (SecureDTGetProperty(chosen, "darwinboot-memory-outside-kept", (void const **)&reserved, &reserved_size) != kSuccess) {
+		reserved = NULL;
+		reserved_size = 0;
+	}
+	for (unsigned int i = 0; arm_vm_outside_pair(pairs, pairs_size, i, &base, &end); i++) {
+		if (end <= base || base < gDramBase || end > gPhysBase) {
+			continue;
+		}
+		arm_vm_outside_add(base, end, reserved, reserved_size, 0);
+	}
+	for (unsigned int i = 0; i < arm_vm_outside_count; i++) {
+		low = MIN(low, arm_vm_outside_table[i].base);
+		high = MAX(high, arm_vm_outside_table[i].end);
+	}
+	if (arm_vm_outside_count == 0) {
+		return;
+	}
+	low &= ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK);
+	high = (high + ARM_TT_TWIG_OFFMASK) & ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK);
+	if (high > gPhysBase) {
+		high = gPhysBase & ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK);
+	}
+	/* The aperture's addresses for the span come out of the kernel's address space: no more than 4 GiB of it. */
+	if (high <= low || high - low > ((pmap_paddr_t)4 << 30)) {
+		arm_vm_outside_count = 0;
+		return;
+	}
+	arm_vm_outside_base = low;
+	arm_vm_outside_end = high;
+}
+
+/* The runs of memory outside the span, in the order the loader listed them; false past the last. */
+bool
+arm_vm_outside_range(unsigned int index, pmap_paddr_t *base, pmap_paddr_t *end)
+{
+	if (index >= arm_vm_outside_count) {
+		return false;
+	}
+	*base = arm_vm_outside_table[index].base;
+	*end = arm_vm_outside_table[index].end;
+	return true;
 }
 
 /* allocate a page for a page table: we support static and dynamic mappings.
@@ -1814,6 +1944,17 @@ arm_vm_physmap_init(boot_args *args)
 
 	assert((temp_ptov_table[ptov_index - 1].va + temp_ptov_table[ptov_index - 1].len) <= physmap_end);
 
+	if (arm_vm_outside_end != 0) {
+		/* The span of memory outside: translated, mapped page by page when its pages are adopted. */
+		if (__improbable(ptov_index >= PTOV_TABLE_SIZE)) {
+			panic("%s: PTOV table limit exceeded by the memory outside the span", __func__);
+		}
+		temp_ptov_table[ptov_index].pa = arm_vm_outside_base;
+		temp_ptov_table[ptov_index].va = arm_vm_outside_va;
+		temp_ptov_table[ptov_index].len = arm_vm_outside_end - arm_vm_outside_base;
+		++ptov_index;
+	}
+
 	// Sort in descending order of segment length.  LUT traversal is linear, so largest (most likely used)
 	// segments should be placed earliest in the table to optimize lookup performance.
 	qsort(temp_ptov_table, PTOV_TABLE_SIZE, sizeof(temp_ptov_table[0]), cmp_ptov_entries);
@@ -2074,6 +2215,21 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
 #else
 	static_memory_end = physmap_base + mem_size + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE); // worst possible case for block alignment
 	physmap_end = physmap_base + real_phys_size + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE);
+	arm_vm_outside_init();
+	if (arm_vm_outside_end != 0) {
+		/*
+		 * The aperture's addresses for the memory outside the span: below the static region, 4 GiB and the
+		 * span's own length (to a whole L1 entry) under it, far above the low globals' alias at the bottom.
+		 */
+		const vm_map_address_t under = (gVirtBase & ~((vm_map_address_t)ARM_TT_L1_OFFMASK)) - ((vm_map_address_t)4 << 30);
+		const vm_map_size_t length = arm_vm_outside_end - arm_vm_outside_base;
+
+		arm_vm_outside_va = under - ROUND_L1(length);
+		arm_vm_outside_va_end = arm_vm_outside_va + length;
+		if (arm_vm_outside_va < VM_MIN_KERNEL_AND_KEXT_ADDRESS + ((vm_map_address_t)4 << 30) || arm_vm_outside_va >= under) {
+			panic("%s: no addresses below the static region for the memory outside the span", __func__);
+		}
+	}
 #endif // ARM_LARGE_MEMORY
 #endif
 

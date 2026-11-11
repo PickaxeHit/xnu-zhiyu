@@ -63,6 +63,17 @@
 extern pmap_paddr_t vm_first_phys, vm_last_phys;
 
 /**
+ * Memory outside the managed span (arm_vm_init.c, arm_vm_outside_base): a second
+ * range [vm_outside_first_phys, vm_outside_last_phys) below vm_first_phys whose
+ * pages become kernel-managed one by one as they are adopted. A bit in
+ * vm_outside_valid marks an adopted page; its entries in the per-page tables
+ * follow those of the span, from index vm_outside_first_index.
+ */
+extern pmap_paddr_t vm_outside_first_phys, vm_outside_last_phys;
+extern unsigned int vm_outside_first_index;
+extern uint64_t *vm_outside_valid;
+
+/**
  * Return whether the given address represents a kernel-managed physical page.
  *
  * Whether a page is considered "kernel-managed" is determined by the BootArgs
@@ -74,7 +85,14 @@ extern pmap_paddr_t vm_first_phys, vm_last_phys;
 static inline bool
 pa_valid(pmap_paddr_t pa)
 {
-	return (pa >= vm_first_phys) && (pa < vm_last_phys);
+	if (__probable(pa >= vm_first_phys)) {
+		return pa < vm_last_phys;
+	}
+	if ((pa < vm_outside_first_phys) || (pa >= vm_outside_last_phys)) {
+		return false;
+	}
+	const unsigned int page = (unsigned int)atop(pa - vm_outside_first_phys);
+	return (os_atomic_load(&vm_outside_valid[page / 64], relaxed) >> (page % 64)) & 1;
 }
 
 /**
@@ -98,7 +116,24 @@ pa_valid(pmap_paddr_t pa)
 static inline unsigned int
 pa_index(pmap_paddr_t pa)
 {
-	return (unsigned int)atop(pa - vm_first_phys);
+	if (__probable(pa >= vm_first_phys)) {
+		return (unsigned int)atop(pa - vm_first_phys);
+	}
+	return vm_outside_first_index + (unsigned int)atop(pa - vm_outside_first_phys);
+}
+
+/**
+ * The physical address of the page a physical address index stands for.
+ *
+ * @param pai The index returned by pa_index() for the page.
+ */
+static inline pmap_paddr_t
+pai_to_pa(unsigned int pai)
+{
+	if (__probable(pai < vm_outside_first_index)) {
+		return vm_first_phys + ((pmap_paddr_t)pai << PAGE_SHIFT);
+	}
+	return vm_outside_first_phys + ((pmap_paddr_t)(pai - vm_outside_first_index) << PAGE_SHIFT);
 }
 
 /* See the definition of pv_head_table for more information. */
