@@ -49,6 +49,9 @@
 #include <arm/machine_cpu.h>
 #include <arm/rtclock.h>
 #include <arm64/proc_reg.h>
+#if defined(XNU_VM_GUEST)
+#include <arm64/sm8750_pm.h>
+#endif
 #include <mach/processor_info.h>
 #include <vm/pmap.h>
 #include <vm/vm_kern_xnu.h>
@@ -648,6 +651,12 @@ cpu_idle(void)
 #if HAS_RETENTION_STATE
 			arm64_retention_wfi();
 #else
+#if defined(XNU_VM_GUEST)
+			/* piano (k27 0061): sm8750-cpuidle=N, a PSCI CPU_SUSPEND state when the next timer is far enough off */
+			if (sm8750_cpuidle_on) {
+				sm8750_cpuidle_enter(cpu_data_ptr);
+			} else
+#endif
 			__builtin_arm_wfi();
 #endif
 			os_atomic_add(&virt_wfi_ticks, mach_absolute_time() - before, relaxed);

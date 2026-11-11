@@ -79,6 +79,9 @@ extern volatile unsigned long long port_crumb; /* port bring-up breadcrumb, read
 #include <pexpert/pexpert.h>
 
 #include <console/serial_protos.h>
+#if defined(XNU_VM_GUEST) && defined(__arm64__)
+#include <arm64/sm8750_pm.h>
+#endif
 
 #if CONFIG_TELEMETRY
 #include <kern/telemetry.h>
@@ -903,6 +906,11 @@ arm_init_idle_cpu(
 	}
 
 	fiq_context_init(FALSE);
+
+#if defined(XNU_VM_GUEST) && defined(__arm64__)
+	/* piano (k27 0061): back from a power-down CPU_SUSPEND (sm8750-cpuidle-pd=1): the GIC CPU interface and the decrementer */
+	sm8750_cpuidle_reset_resume(cpu_data_ptr);
+#endif
 
 	cpu_idle_exit(TRUE);
 }
