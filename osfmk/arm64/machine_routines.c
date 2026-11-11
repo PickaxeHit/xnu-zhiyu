@@ -1113,6 +1113,152 @@ erhai_reset_init(void)
 	erhai_reset_tick(NULL, NULL);
 }
 STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, erhai_reset_init);
+
+/*
+ * k27 0060: sm8750-rtc=1: the calendar starts from the PMIC RTC (UniXNU-piano docs/drivers/rtc.md). XNU sets the calendar once,
+ * in clock_initialize_calendar() at bsd_init, from PEGetUTCTimeOfDay(). The platform expert here (ArmDTPlatform, an
+ * IODTPlatformExpert) has no clock and answers 0, so the calendar starts at 1970 and only the OS image's settime.sh moves it,
+ * to droidvm-utc (when the boot image was built). PEGetUTCTimeOfDay now asks sm8750_rtc_calendar() when the platform answered
+ * 0: the RTC_RW counter of the PMK8550 (SID 0, PPID 0x061: EN_CTL +0x46 bit 7, the count at RDATA +0x48, 4 bytes LE), read
+ * through EE 0's observer channel like 0057's reads, plus an offset: sm8750-rtc-offset=N when given (UTC - count, measured
+ * once against a reference clock), else the 4-byte LE cell at 0x72 of the SID 0 SDAM (PPID 0x071), where Linux's
+ * rtc-pm8xxx keeps it in Ubuntu's DT (nvmem cell "offset"; the driver read as the specification only). A stopped counter,
+ * a failed read or a sum outside [2026, 2100) leaves the answer at 0, and settime.sh then still sets droidvm-utc. Read only:
+ * nothing is written to the PMIC; PESetUTCTimeOfDay stays the platform's no-op, so a time set from userland lasts until the
+ * reboot. The arithmetic is sm8750_rtc.h (UniXNU-piano package/Sm8750Power/PmicRtc.h, host-tested there).
+ */
+#include "sm8750_rtc.h"
+
+static int sm8750_rtc_state;                /* 0 not tried, 1 ready, -1 off or failed */
+static volatile uint32_t *sm8750_rtc_obsv;  /* EE 0's observer channels, 0x20 bytes an APID */
+static int sm8750_rtc_apid = -1;
+static uint32_t sm8750_rtc_offset;
+static bool sm8750_rtc_logged;
+
+/* The APID of a PPID; one owned by EE 0 wins over another (observer reads need no ownership). */
+static int
+sm8750_spmi_apid(volatile uint32_t *core, volatile uint32_t *cnfg, uint32_t count, uint32_t ppid, uint32_t *owner)
+{
+	int found = -1;
+	for (uint32_t i = 0; i < count; i++) {
+		uint32_t map = core[(0x2000 >> 2) + i];
+		if (map == 0 || ((map >> 8) & 0xfff) != ppid) {
+			continue;
+		}
+		uint32_t o = cnfg[i] & 7;
+		if (found < 0 || (o == 0 && *owner != 0)) {
+			found = (int)i;
+			*owner = o;
+		}
+	}
+	return found;
+}
+
+/* sm8750_rtc_read_fn: n (1..8) registers from reg of APID (uintptr_t)ctx, through its observer channel. */
+static int
+sm8750_rtc_spmi_read(void *ctx, uint8_t reg, uint8_t *value, unsigned n)
+{
+	volatile uint32_t *ch = sm8750_rtc_obsv + (0x20 >> 2) * (uintptr_t)ctx;
+	if (n == 0 || n > 8) {
+		return -1;
+	}
+	ch[0] = (1u << 27) | ((uint32_t)reg << 4) | (n - 1);   /* extended read */
+	if (!sm8750_spmi_wait(&ch[2])) {
+		return -1;
+	}
+	uint32_t lo = ch[6], hi = n > 4 ? ch[7] : 0;
+	for (unsigned b = 0; b < n; b++) {
+		value[b] = (uint8_t)((b < 4 ? lo : hi) >> (8 * (b & 3)));
+	}
+	return 0;
+}
+
+static int
+sm8750_rtc_setup(void)
+{
+	uint32_t on = 0;
+	if (!PE_parse_boot_argn("sm8750-rtc", &on, sizeof(on)) || on != 1) {
+		return -1;
+	}
+	volatile uint32_t *core = (volatile uint32_t *)ml_io_map(SPMI_CORE, 0x3000);
+	volatile uint32_t *cnfg = (volatile uint32_t *)ml_io_map(SPMI_CNFG, 0x1000);
+	if (core == NULL || cnfg == NULL) {
+		printf("sm8750-rtc: the SPMI arbiter does not map: the calendar is not set from the RTC\n");
+		return -1;
+	}
+	uint32_t version = core[0], count = core[1] & 0x7ff;
+	if ((version >> 28) != 7 || count == 0 || count > 1024) {
+		printf("sm8750-rtc: SPMI arbiter version %#x, %u APIDs: not v7, the calendar is not set from the RTC\n", version, count);
+		return -1;
+	}
+	uint32_t rtc_owner = 8, sdam_owner = 8;
+	int rtc = sm8750_spmi_apid(core, cnfg, count, SM8750_RTC_PPID, &rtc_owner);
+	int sdam = sm8750_spmi_apid(core, cnfg, count, SM8750_RTC_SDAM_PPID, &sdam_owner);
+	sm8750_rtc_obsv = (volatile uint32_t *)ml_io_map(SPMI_OBSV, 0x20 * 1024);
+	if (rtc < 0 || sm8750_rtc_obsv == NULL) {
+		printf("sm8750-rtc: %s: the calendar is not set from the RTC\n",
+		    rtc < 0 ? "RTC_RW (PPID 0x061) is not in the arbiter's map" : "the observer channels do not map");
+		return -1;
+	}
+	uint8_t en = 0;
+	int en_read = sm8750_rtc_spmi_read((void *)(uintptr_t)rtc, SM8750_RTC_EN_CTL, &en, 1);
+	if (en_read != 0 || !(en & SM8750_RTC_ENABLED)) {
+		printf("sm8750-rtc: the RTC counter %s (EN_CTL %#x): the calendar is not set from it\n",
+		    en_read != 0 ? "does not read" : "is stopped", en);
+		return -1;
+	}
+	const char *source = "sm8750-rtc-offset";
+	if (!PE_parse_boot_argn("sm8750-rtc-offset", &sm8750_rtc_offset, sizeof(sm8750_rtc_offset))) {
+		uint8_t cell[4];
+		if (sdam < 0 || sm8750_rtc_spmi_read((void *)(uintptr_t)sdam, SM8750_RTC_SDAM_OFFSET, cell, 4) != 0) {
+			printf("sm8750-rtc: no sm8750-rtc-offset and the SDAM offset cell does not read: the calendar is not set from the RTC\n");
+			return -1;
+		}
+		sm8750_rtc_offset = sm8750_rtc_le32(cell);
+		source = "the SDAM cell";
+	}
+	sm8750_rtc_apid = rtc;
+	printf("sm8750-rtc: RTC_RW APID %d (owner EE %u), EN_CTL %#x, offset %u from %s\n", rtc, rtc_owner, en, sm8750_rtc_offset, source);
+	return 0;
+}
+
+int sm8750_rtc_calendar(clock_sec_t *secs);
+
+/* 0 and *secs = the RTC's UTC; -1 (and *secs untouched) when sm8750-rtc is not 1 or the RTC gives no date. */
+int
+sm8750_rtc_calendar(clock_sec_t *secs)
+{
+	if (sm8750_rtc_state == 0) {
+		sm8750_rtc_state = sm8750_rtc_setup() == 0 ? 1 : -1;
+	}
+	if (sm8750_rtc_state != 1) {
+		return -1;
+	}
+	uint32_t count = 0;
+	if (sm8750_rtc_read_count(sm8750_rtc_spmi_read, (void *)(uintptr_t)sm8750_rtc_apid, &count) != 0) {
+		printf("sm8750-rtc: the RDATA read failed\n");
+		return -1;
+	}
+	uint32_t utc = sm8750_rtc_utc(count, sm8750_rtc_offset);
+	struct sm8750_rtc_date d;
+	sm8750_rtc_civil(utc, &d);
+	bool dated = sm8750_rtc_plausible(utc) != 0;
+	if (!sm8750_rtc_logged) {
+		sm8750_rtc_logged = true;
+		if (dated) {
+			printf("sm8750-rtc: count %u + offset %u = %u, %04u-%02u-%02u %02u:%02u:%02u UTC: the calendar starts there\n",
+			    count, sm8750_rtc_offset, utc, d.year, d.month, d.day, d.hour, d.minute, d.second);
+		} else {
+			printf("sm8750-rtc: count %u + offset %u = %u (year %u) is not a date: the calendar is not set from the RTC\n",
+			    count, sm8750_rtc_offset, utc, d.year);
+		}
+	}
+	if (!dated) {
+		return -1;
+	}
+	*secs = utc;
+	return 0;
+}
 #endif /* defined(XNU_VM_GUEST) */
 
 __attribute__((noreturn))

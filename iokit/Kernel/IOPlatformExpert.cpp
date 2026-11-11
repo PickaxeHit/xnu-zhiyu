@@ -1403,6 +1403,11 @@ PESetGMTTimeOfDay(long secs)
 	PESetUTCTimeOfDay(secs, 0);
 }
 
+#if defined(__arm64__) && defined(XNU_VM_GUEST)
+/* k27 0060 (piano): the PMIC RTC, with sm8750-rtc=1 (osfmk/arm64/machine_routines.c) */
+extern "C" int sm8750_rtc_calendar(clock_sec_t *secs);
+#endif
+
 void
 PEGetUTCTimeOfDay(clock_sec_t * secs, clock_usec_t * usecs)
 {
@@ -1412,6 +1417,12 @@ PEGetUTCTimeOfDay(clock_sec_t * secs, clock_usec_t * usecs)
 	if (gIOPlatform) {
 		gIOPlatform->getUTCTimeOfDay(secs, &nsecs);
 	}
+#if defined(__arm64__) && defined(XNU_VM_GUEST)
+	/* k27 0060: ArmDTPlatform has no clock and answers 0; then the PMIC RTC, when sm8750-rtc=1 and it gives a date */
+	if (*secs == 0 && sm8750_rtc_calendar(secs) == 0) {
+		nsecs = 0;
+	}
+#endif
 
 	assert(nsecs < NSEC_PER_SEC);
 	*usecs = nsecs / NSEC_PER_USEC;
