@@ -440,6 +440,14 @@ _Block_get_descriptor(struct Block_layout *aBlock)
 	uintptr_t disc = ptrauth_blend_discriminator(
 		&aBlock->descriptor, _Block_descriptor_ptrauth_discriminator);
 	return ptrauth_auth_data(aBlock->descriptor, ptrauth_key_asda, disc);
+#elif defined(XNU_TARGET_OS_OSX) && __has_feature(ptrauth_calls)
+	// macOS kexts use signed descriptors while the port's compiler emits unsigned ones.
+	if (ptrauth_strip(aBlock->descriptor, ptrauth_key_asda) != aBlock->descriptor) {
+		uintptr_t disc = ptrauth_blend_discriminator(
+			&aBlock->descriptor, _Block_descriptor_ptrauth_discriminator);
+		return ptrauth_auth_data(aBlock->descriptor, ptrauth_key_asda, disc);
+	}
+	return aBlock->descriptor;
 #else
 	return aBlock->descriptor;
 #endif

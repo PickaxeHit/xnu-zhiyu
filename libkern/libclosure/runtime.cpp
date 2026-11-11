@@ -315,6 +315,16 @@ _Block_copy(const void *arg)
 		result->descriptor =
 		    ptrauth_auth_and_resign(aBlock->descriptor, ptrauth_key_asda, oldDesc,
 		    ptrauth_key_asda, newDesc);
+#elif defined(XNU_TARGET_OS_OSX)
+		// A signed descriptor from a macOS kext must follow the block to its new address.
+		if (ptrauth_strip(aBlock->descriptor, ptrauth_key_asda) != aBlock->descriptor) {
+			uintptr_t oldDesc = ptrauth_blend_discriminator(
+				&aBlock->descriptor, _Block_descriptor_ptrauth_discriminator);
+			uintptr_t newDesc = ptrauth_blend_discriminator(
+				&result->descriptor, _Block_descriptor_ptrauth_discriminator);
+			result->descriptor = ptrauth_auth_and_resign(aBlock->descriptor,
+			    ptrauth_key_asda, oldDesc, ptrauth_key_asda, newDesc);
+		}
 #endif
 #endif
 
