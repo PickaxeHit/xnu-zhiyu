@@ -5433,8 +5433,15 @@ kdp_stackshot_kcdata_format(void)
 		kcd_exit_on_error(kcdata_push_data(stackshot_kcdata_p, STACKSHOT_KCTYPE_OS_BUILD_VERSION, length_to_copy, (void *)osversion));
 
 
+#if defined(__arm64__)
+		/* k27 0066: DarwinBoot's line (always under BOOT_LINE_LENGTH), not the one with the ADT's tail */
+		extern char *PE_boot_args_bootloader(void);
+		length_to_copy =  MIN((uint32_t)(strlen(PE_boot_args_bootloader()) + 1), BOOT_LINE_LENGTH);
+		kcd_exit_on_error(kcdata_push_data(stackshot_kcdata_p, STACKSHOT_KCTYPE_BOOTARGS, length_to_copy, PE_boot_args_bootloader()));
+#else
 		length_to_copy =  MIN((uint32_t)(strlen(PE_boot_args()) + 1), BOOT_LINE_LENGTH);
 		kcd_exit_on_error(kcdata_push_data(stackshot_kcdata_p, STACKSHOT_KCTYPE_BOOTARGS, length_to_copy, PE_boot_args()));
+#endif
 
 		kcd_exit_on_error(kcdata_push_data(stackshot_kcdata_p, KCDATA_TYPE_TIMEBASE, sizeof(timebase), &timebase));
 	} else {

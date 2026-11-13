@@ -2360,7 +2360,13 @@ sysctl_sysctl_bootargs
 	int error;
 	char buf[BOOT_LINE_LENGTH];
 
+#if defined(__arm64__)
+	/* k27 0066: the boot-args with the ADT's tail can be longer than this answer: cut after the last whole argument */
+	extern size_t PE_boot_args_clip(char *buf, size_t size);
+	PE_boot_args_clip(buf, sizeof(buf));
+#else
 	strlcpy(buf, PE_boot_args(), BOOT_LINE_LENGTH);
+#endif
 	error = sysctl_io_string(req, buf, BOOT_LINE_LENGTH, 0, NULL);
 	return error;
 }
