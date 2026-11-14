@@ -73,6 +73,16 @@ uint32_t sm8750_watchdog_holders(void);
 /* k27 0063: erhai-boot-guard. kern_exec's hook for its milestone (every exec's p_comm); machdep.erhai_boot_guard (string). */
 void erhai_boot_guard_exec(const char *comm);
 size_t erhai_boot_guard_format(char *buf, size_t len);
+/*
+ * k27 0069: an explicit restart or power-off has begun (WHO for the log; WAIT: the caller writes a restart reason of its own next):
+ * the boot guard never writes the restart reason again. PEHaltRestart's entry (IOPlatformExpert.cpp) and
+ * machdep.sm8750_restart_started=1 (Sm8750Dwc3's console reset) call it; sm8750_restart_started() answers whether one has.
+ */
+void sm8750_restart_begin(const char *who, int wait);
+int sm8750_restart_started(void);
+/* k27 0069: erhai-psci-halt, PE_halt_restart through PSCI; machdep.erhai_psci_halt (get 0/1; set 0 done, -1/-2/-3 refused). */
+int erhai_psci_halt_get(void);
+int erhai_psci_halt_set(int on);
 __END_DECLS
 
 #define SM8750_WAKE_NONE         0

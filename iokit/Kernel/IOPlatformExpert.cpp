@@ -879,6 +879,11 @@ erhai_halt_ms(void)
 	return ns / 1000000;
 }
 
+#if defined(__arm64__) && defined(XNU_VM_GUEST)
+/* k27 0069 (osfmk/arm64/machine_routines.c): once a restart or power-off has begun the boot guard never writes the restart reason */
+extern "C" void sm8750_restart_begin(const char *who, int wait);
+#endif
+
 /* IOShutdownNotificationsTimedOut
  * - Called from a timer installed by PEHaltRestart
  */
@@ -1025,6 +1030,10 @@ PEHaltRestartInternal(unsigned int type, uint32_t details)
 	static boolean_t  panic_begin_called = FALSE;
 
 	if (type == kPEHaltCPU || type == kPERestartCPU || type == kPEUPSDelayHaltCPU) {
+#if defined(__arm64__) && defined(XNU_VM_GUEST)
+		/* k27 0069: an explicit restart or power-off begins here, before the 30 s timer: the boot guard leaves the reason alone */
+		sm8750_restart_begin("PEHaltRestart", 0);
+#endif
 		/* If we're in the panic path, the locks and memory allocations required below
 		 *  could fail. So just try to reboot instead of risking a nested panic.
 		 */

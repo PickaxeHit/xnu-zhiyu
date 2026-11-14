@@ -186,6 +186,50 @@ SYSCTL_PROC(_machdep, OID_AUTO, erhai_boot_guard,
     CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     0, 0, sysctl_erhai_boot_guard, "A",
     "erhai-boot-guard: armed/healthy, the restart reason, the watchdog and its pings");
+
+/* piano (k27 0069): a restart has begun (the boot guard no longer writes the restart reason); PE_halt_restart through PSCI */
+extern void sm8750_restart_begin(const char *who, int wait);
+extern int sm8750_restart_started(void);
+extern int erhai_psci_halt_get(void);
+extern int erhai_psci_halt_set(int on);
+
+static int
+sysctl_erhai_restart_started SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2, oidp)
+	int new_value = 0, changed = 0;
+	int error = sysctl_io_number(req, sm8750_restart_started(), sizeof(int), &new_value, &changed);
+	if (error == 0 && changed) {
+		if (new_value != 1) {
+			return EINVAL;
+		}
+		sm8750_restart_begin("machdep.sm8750_restart_started", 1);
+	}
+	return error;
+}
+
+SYSCTL_PROC(_machdep, OID_AUTO, sm8750_restart_started,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    0, 0, sysctl_erhai_restart_started, "I",
+    "piano: 1 once a restart or power-off has begun (write 1 before a restart reason of your own): the boot guard leaves it alone");
+
+static int
+sysctl_erhai_psci_halt SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2, oidp)
+	int new_value = 0, changed = 0;
+	int error = sysctl_io_number(req, erhai_psci_halt_get(), sizeof(int), &new_value, &changed);
+	if (error == 0 && changed) {
+		int err = erhai_psci_halt_set(new_value);
+		error = err == 0 ? 0 : err == -1 ? EINVAL : err == -2 ? ENOTSUP : EBUSY;
+	}
+	return error;
+}
+
+SYSCTL_PROC(_machdep, OID_AUTO, erhai_psci_halt,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    0, 0, sysctl_erhai_psci_halt, "I",
+    "erhai-psci-halt: 1 a restart is PSCI SYSTEM_RESET, a power-off PSCI SYSTEM_OFF (PE_halt_restart); 0 off");
 #endif /* defined(XNU_VM_GUEST) */
 
 #if defined(HAS_IPI)
