@@ -106,6 +106,11 @@ static boolean_t ubc_cs_supports_multilevel_hash(struct cs_blob *blob);
 static kern_return_t ubc_cs_convert_to_multilevel_hash(struct cs_blob *blob);
 #if defined(XNU_NATIVE_CS_HASH_CACHE) && XNU_NATIVE_CS_HASH_CACHE
 #include <mach/mach_vm.h>   /* mach_vm_protect */
+#include <kern/startup.h>   /* TUNABLE: k27 0067's cs-native4k-* */
+#include <machine/machine_routines.h>   /* ml_get_max_cpu_number */
+#include <mach/thread_act.h>   /* thread_terminate */
+#include <kern/thread_call.h>   /* cs-native4k-skip's report */
+#include "cs_native4k_policy.h"
 static int cs_native4k_prepare(vnode_t vp, struct cs_blob *blob);
 #endif
 
@@ -5865,6 +5870,196 @@ unsigned long cs_native4k_full_blocks = 0;
 unsigned long cs_native4k_page_checks = 0;
 unsigned long cs_native4k_ready_blobs = 0;
 
+/*
+ * k27 0067 (UniXNU-piano, 2026-11-14): the pass below in parallel and in large reads. On piano's 4 KiB pages the dyld shared cache's
+ * signatures (6.9 GB of LZBITMAP-compressed files in 27.3) made launchd read, decompress and hash it in 16 KiB vn_rdwr calls on one
+ * CPU for ~37 s before `dyld cache mapped`. cs-native4k-threads=N (1..16, at most the CPUs): the caller and N-1 helper threads claim
+ * chunks of cs-native4k-read-kib (default 1024) and read each with one vn_rdwr per buffer, verify every 16 KiB block against the
+ * signature and derive its 4 KiB digests into their slots (cs_native4k_policy.h, host-tested: tooling/k27/test-cs-native4k.sh).
+ * The first error stops the pass and is returned; nothing is published until every helper has finished and no error was recorded,
+ * so the result is the one-thread pass's (the same table, the same refusals). cs-native4k-threads=1 and no read size (the default):
+ * the original loop, unchanged. cs-native4k-log=MiB: one console line per signature of at least that many MiB (its time, threads,
+ * read size, result) with running totals; 0 (default) logs nothing.
+ */
+static TUNABLE(uint32_t, cs_native4k_threads, "cs-native4k-threads", 1);
+static TUNABLE(uint32_t, cs_native4k_read_kib, "cs-native4k-read-kib", 0);
+static TUNABLE(uint32_t, cs_native4k_log_mib, "cs-native4k-log", 0);
+uint64_t cs_native4k_prepare_count = 0, cs_native4k_prepare_bytes = 0, cs_native4k_prepare_ns = 0;
+
+/*
+ * cs-native4k-skip=1 (owner decision 2026-11-14, this development tablet): no pre-hash at all. A 16 KiB-page signature is checked
+ * as before (its code directory, cdhash and trust cache in ubc_cs_blob_add) and published without the 4 KiB table, and
+ * cs_validate_hash accepts the 4 KiB pages of such a signature without hashing them (validated; NX for the page that crosses
+ * codeLimit, as the hashed path answers). The page contents of those files are then not verified against their signature.
+ * Default 0: today's verification. One summary line, cs-native4k-skip-report seconds (default 120) after the first skip.
+ */
+static TUNABLE(uint32_t, cs_native4k_skip, "cs-native4k-skip", 0);
+static TUNABLE(uint32_t, cs_native4k_skip_report_s, "cs-native4k-skip-report", 120);
+uint64_t cs_native4k_skipped_blobs = 0, cs_native4k_skipped_bytes = 0, cs_native4k_skipped_pages = 0;
+static uint32_t cs_native4k_skip_reported = 0;
+static thread_call_t cs_native4k_skip_call;
+
+static void
+cs_native4k_skip_report(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
+{
+	printf("code-signature pre-hash skipped (cs-native4k-skip=1): %llu files, %llu MiB not hashed (%llu 4 KiB pages accepted "
+	    "without a hash so far)\n", os_atomic_load(&cs_native4k_skipped_blobs, relaxed),
+	    os_atomic_load(&cs_native4k_skipped_bytes, relaxed) >> 20, os_atomic_load(&cs_native4k_skipped_pages, relaxed));
+}
+
+/* A 16 KiB-page signature of `limit` signed bytes goes without its table; the summary is scheduled once. */
+static void
+cs_native4k_note_skip(uint64_t limit)
+{
+	os_atomic_inc(&cs_native4k_skipped_blobs, relaxed);
+	os_atomic_add(&cs_native4k_skipped_bytes, limit, relaxed);
+	if (os_atomic_cmpxchg(&cs_native4k_skip_reported, 0, 1, relaxed)) {
+		thread_call_t call = thread_call_allocate(cs_native4k_skip_report, NULL);
+		if (call != NULL) {
+			uint64_t deadline;
+			clock_interval_to_deadline(cs_native4k_skip_report_s, NSEC_PER_SEC, &deadline);
+			cs_native4k_skip_call = call;
+			thread_call_enter_delayed(call, deadline);
+		}
+	}
+}
+
+struct cs4k_job {
+	vnode_t vp;
+	kauth_cred_t cred;
+	proc_t proc;
+	const CS_CodeDirectory *cd;
+	const struct cs_hash *md;
+	const char *lower, *upper;
+	off_t base;
+	uint64_t limit;
+	uint32_t chunk;
+	uint64_t chunks;
+	vm_offset_t storage;
+	uint64_t next;          /* the next chunk to claim (cs4k_claim) */
+	int error;              /* the first error (cs4k_fail) */
+	uint32_t active;        /* helpers still running */
+};
+
+static int
+cs4k_read(void *context, uint8_t *buffer, uint32_t length, uint64_t position)
+{
+	struct cs4k_job *job = context;
+	off_t at;
+	int resid = 0, error;
+	if (os_add_overflow(job->base, (off_t)position, &at)) {
+		return EOVERFLOW;
+	}
+	error = vn_rdwr(UIO_READ, job->vp, (caddr_t)buffer, (int)length, at, UIO_SYSSPACE, 0, job->cred, &resid, job->proc);
+	return error ? error : (resid ? EIO : 0);
+}
+
+static int
+cs4k_verify(void *context, uint64_t block, const uint8_t *data, uint32_t length)
+{
+	struct cs4k_job *job = context;
+	union cs_hash_union ctx;
+	uint8_t digest[CS_HASH_MAX_SIZE];
+	const uint8_t *expected = hashes(job->cd, (uint32_t)block, job->md->cs_size, job->lower, job->upper);
+	if (expected == NULL) {
+		return EBADEXEC;
+	}
+	job->md->cs_init(&ctx);
+	job->md->cs_update(&ctx, data, length);
+	job->md->cs_final(digest, &ctx);
+	if (bcmp(expected, digest, job->md->cs_size)) {
+		os_atomic_inc(&cs_validate_page_bad_hash, relaxed);
+		return EBADEXEC;
+	}
+	os_atomic_inc(&cs_native4k_full_blocks, relaxed);
+	return 0;
+}
+
+static void
+cs4k_derive(void *context, uint64_t page, const uint8_t *data, uint32_t length)
+{
+	struct cs4k_job *job = context;
+	union cs_hash_union ctx;
+	uint8_t digest[CS_HASH_MAX_SIZE];
+	job->md->cs_init(&ctx);
+	job->md->cs_update(&ctx, data, length);
+	job->md->cs_final(digest, &ctx);
+	memcpy((void *)(job->storage + page * job->md->cs_size), digest, job->md->cs_size);
+}
+
+static const struct cs4k_ops cs4k_ops = { cs4k_read, cs4k_verify, cs4k_derive };
+
+/*
+ * A participant with its own buffer (a chunk; a block when that allocation fails): its share of the chunks. A helper without any
+ * buffer just does not take part (the others claim its share); only the caller without one fails the pass.
+ */
+static void
+cs4k_share(struct cs4k_job *job, bool caller)
+{
+	uint32_t bytes = job->chunk;
+	uint8_t *buffer = kalloc_data(bytes, Z_WAITOK);
+	if (buffer == NULL) {
+		bytes = CS4K_BLOCK;
+		buffer = kalloc_data(bytes, Z_WAITOK);
+	}
+	if (buffer == NULL) {
+		if (caller) {
+			cs4k_fail(&job->error, ENOMEM);
+		}
+		return;
+	}
+	cs4k_participate(&cs4k_ops, job, job->limit, job->chunk, job->chunks, &job->next, &job->error, buffer, bytes);
+	kfree_data(buffer, bytes);
+}
+
+static void
+cs4k_helper(void *arg, __unused wait_result_t wr)
+{
+	struct cs4k_job *job = arg;
+	cs4k_share(job, false);
+	/* the last access to the job (on the caller's stack): the caller may return as soon as active reaches 0 */
+	if (os_atomic_dec(&job->active, release) == 0) {
+		thread_wakeup((event_t)&job->active);
+	}
+	thread_terminate(current_thread());
+	/* NOTREACHED */
+}
+
+/* The parallel pass over [0, limit) into storage; 0 or the first error. *participants: how many took part. */
+static int
+cs4k_prepare_parallel(vnode_t vp, struct cs_blob *blob, vm_offset_t storage, uint64_t limit, uint32_t *participants)
+{
+	struct cs4k_job job = {
+		.vp = vp, .cred = vfs_context_ucred(vfs_context_current()), .proc = current_proc(),
+		.cd = blob->csb_cd, .md = blob->csb_hashtype, .lower = blob->csb_mem_kaddr,
+		.upper = (const char *)blob->csb_mem_kaddr + blob->csb_mem_size, .base = blob->csb_base_offset, .limit = limit,
+		.chunk = cs4k_chunk_bytes(cs_native4k_read_kib), .storage = storage,
+	};
+	job.chunks = cs4k_chunks(limit, job.chunk);
+	uint32_t n = cs4k_participants(cs_native4k_threads, (uint32_t)ml_get_max_cpu_number() + 1, job.chunks);
+	*participants = 1;
+	for (uint32_t i = 1; i < n; i++) {
+		thread_t helper = THREAD_NULL;
+		os_atomic_inc(&job.active, relaxed);
+		if (kernel_thread_start(cs4k_helper, &job, &helper) != KERN_SUCCESS) {
+			os_atomic_dec(&job.active, relaxed);
+			break;
+		}
+		thread_deallocate(helper);
+		(*participants)++;
+	}
+	cs4k_share(&job, true);
+	while (os_atomic_load(&job.active, acquire) != 0) {
+		assert_wait((event_t)&job.active, THREAD_UNINT);
+		if (os_atomic_load(&job.active, acquire) == 0) {
+			clear_wait(current_thread(), THREAD_AWAKENED);
+			break;
+		}
+		thread_block(THREAD_CONTINUE_NULL);
+	}
+	return os_atomic_load(&job.error, acquire);
+}
+
 /* The original signed 16K hash authenticates the whole immutable input
  * buffer first. Only then derive native-page digests from that same buffer.
  * Publish nothing until every original block has passed, and make the
@@ -5900,6 +6095,11 @@ cs_native4k_prepare(vnode_t vp, struct cs_blob *blob)
 	    ntohl(cd->nCodeSlots) != ((limit + 16383) >> 14)) {
 		return ENOTSUP;
 	}
+	if (cs_native4k_skip) {
+		/* cs-native4k-skip=1: no table; cs_validate_hash accepts this signature's 4 KiB pages unhashed */
+		cs_native4k_note_skip(limit);
+		return 0;
+	}
 	count = (limit + PAGE_MASK) >> PAGE_SHIFT;
 	if (os_mul_overflow(count, (vm_size_t)md->cs_size, &allocation) ||
 	    round_page_overflow(allocation, &allocation)) {
@@ -5910,6 +6110,16 @@ cs_native4k_prepare(vnode_t vp, struct cs_blob *blob)
 	if (kr != KERN_SUCCESS) {
 		return ENOMEM;
 	}
+	const uint64_t started = mach_absolute_time();
+	uint32_t participants = 1;
+	const bool parallel = cs_native4k_threads > 1 || cs_native4k_read_kib != 0;
+	if (parallel) {
+		/* k27 0067: the same pass, in parallel and in large reads (above); its result is the loop's below */
+		error = cs4k_prepare_parallel(vp, blob, storage, limit, &participants);
+		if (error) {
+			goto out;
+		}
+	} else {
 	buffer = kalloc_data(16384, Z_WAITOK);
 	for (offset = 0; offset < limit; offset += 16384) {
 		union cs_hash_union ctx;
@@ -5954,6 +6164,7 @@ cs_native4k_prepare(vnode_t vp, struct cs_blob *blob)
 			memcpy((void *)(storage + index * md->cs_size), digest, md->cs_size);
 		}
 	}
+	}
 	kr = mach_vm_protect(kernel_map, storage, allocation, TRUE, VM_PROT_READ);
 	if (kr != KERN_SUCCESS) {
 		error = EPERM;
@@ -5966,9 +6177,27 @@ cs_native4k_prepare(vnode_t vp, struct cs_blob *blob)
 	os_atomic_inc(&cs_native4k_ready_blobs, relaxed);
 	error = 0;
 out:
-	kfree_data(buffer, 16384);
+	if (buffer) {
+		kfree_data(buffer, 16384);
+	}
 	if (storage) {
 		kmem_free(kernel_map, storage, allocation);
+	}
+	{
+		uint64_t ns = 0;
+		absolutetime_to_nanoseconds(mach_absolute_time() - started, &ns);
+		os_atomic_inc(&cs_native4k_prepare_count, relaxed);
+		os_atomic_add(&cs_native4k_prepare_bytes, limit, relaxed);
+		os_atomic_add(&cs_native4k_prepare_ns, ns, relaxed);
+		if (cs_native4k_log_mib && limit >= (uint64_t)cs_native4k_log_mib << 20) {
+			const char *name = vnode_getname_printable(vp);
+			printf("cs_native4k: %s: %llu KiB (%llu blocks) in %llu ms, %u thread%s, %u KiB reads: %s %d; total %llu signatures, "
+			    "%llu MiB, %llu ms\n", name, limit >> 10, (limit + 16383) >> 14, ns / 1000000, participants,
+			    participants == 1 ? "" : "s", parallel ? cs4k_chunk_bytes(cs_native4k_read_kib) >> 10 : 16,
+			    error ? "error" : "ok", error, os_atomic_load(&cs_native4k_prepare_count, relaxed),
+			    os_atomic_load(&cs_native4k_prepare_bytes, relaxed) >> 20, os_atomic_load(&cs_native4k_prepare_ns, relaxed) / 1000000);
+			vnode_putname_printable(name);
+		}
 	}
 	return error;
 }
@@ -6046,6 +6275,15 @@ cs_validate_hash(
 				    offset < (off_t)(((uint64_t)codeLimit + 16383) & ~16383ULL)) {
 					*bytes_processed = PAGE_SIZE;
 					*tainted = CS_VALIDATE_NX;
+					return TRUE;
+				}
+				int skip_nx = 0;
+				if (cs4k_skip_accepts(cs_native4k_skip, blob->csb_native4k_hashes != NULL, (uint64_t)offset,
+				    (uint64_t)codeLimit, &skip_nx)) {
+					/* cs-native4k-skip=1: published without a table (cs_native4k_prepare): accepted unhashed */
+					*bytes_processed = PAGE_SIZE;
+					*tainted = skip_nx ? CS_VALIDATE_NX : 0;
+					os_atomic_inc(&cs_native4k_skipped_pages, relaxed);
 					return TRUE;
 				}
 				if ((offset & PAGE_MASK) || offset >= codeLimit ||
