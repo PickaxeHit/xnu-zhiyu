@@ -62,6 +62,16 @@
 #include "IOServicePMPrivate.h"
 #include "IOKitKernelInternal.h"
 
+/* k27 0068: erhai-halt-trace=1 (osfmk/arm64/machine_routines.c): markers on the halt/restart path, to the console */
+extern "C" uint32_t erhai_halt_trace;
+static inline uint64_t
+erhai_halt_ms(void)
+{
+	uint64_t ns = 0;
+	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+	return ns / 1000000;
+}
+
 #if USE_SETTLE_TIMER
 static void settle_timer_expired(thread_call_param_t, thread_call_param_t);
 #endif
@@ -9182,6 +9192,10 @@ IOPMWorkQueue::queuePMRequest( IOPMRequest * request, IOServicePM * pwrMgt )
 	} else if (fQuiesceRequest && request->isQuiesceBlocker()) {
 		// Attach the new quiesce blocker to the blocked quiesce request
 		request->attachNextRequest(fQuiesceRequest);
+		if (erhai_halt_trace) {
+			printf("erhai-halt: quiesce blocker (late) %s type 0x%x request %p\n", request->getTarget() ? request->getTarget()->getName() : "?",
+			    (uint32_t)request->getType(), (void *)VM_KERNEL_ADDRPERM(request));
+		}
 	}
 
 	// Add new request to the tail of the per-service request queue.
@@ -9240,6 +9254,12 @@ IOPMWorkQueue::checkRequestQueue( queue_head_t * requestQueue, bool * empty )
 
 		if (request == fQuiesceRequest) {
 			fQuiesceRequest = NULL;
+			if (erhai_halt_trace) {
+				printf("erhai-halt: quiesce request retired at t=%llu ms\n", erhai_halt_ms());
+			}
+		} else if (erhai_halt_trace && fQuiesceStartTime && request->isQuiesceBlocker()) {
+			printf("erhai-halt: quiesce blocker retired %s type 0x%x request %p\n", target ? target->getName() : "?",
+			    (uint32_t)request->getType(), (void *)VM_KERNEL_ADDRPERM(request));
 		}
 
 		queue_remove_first(requestQueue, request, typeof(request), fCommandChain);
@@ -9338,6 +9358,10 @@ IOPMWorkQueue::attachQuiesceRequest( IOPMRequest * quiesceRequest )
 	IOServicePM *   entry;
 	IOPMRequest *   request;
 
+	if (erhai_halt_trace) {
+		printf("erhai-halt: quiesce request %p: %s work queue (%u services) at t=%llu ms\n", (void *)VM_KERNEL_ADDRPERM(quiesceRequest),
+		    queue_empty(&fWorkQueue) ? "an empty" : "the", fQueueLength, erhai_halt_ms());
+	}
 	if (queue_empty(&fWorkQueue)) {
 		return;
 	}
@@ -9352,6 +9376,10 @@ IOPMWorkQueue::attachQuiesceRequest( IOPMRequest * quiesceRequest )
 
 			if (request->isQuiesceBlocker()) {
 				request->attachNextRequest(quiesceRequest);
+				if (erhai_halt_trace) {
+					printf("erhai-halt: quiesce blocker %s type 0x%x request %p\n", request->getTarget() ? request->getTarget()->getName() : "?",
+					    (uint32_t)request->getType(), (void *)VM_KERNEL_ADDRPERM(request));
+				}
 			}
 		}
 	}

@@ -1602,6 +1602,15 @@ sm8750_rtc_calendar(clock_sec_t *secs)
 }
 #endif /* defined(XNU_VM_GUEST) */
 
+/*
+ * k27 0068: erhai-halt-trace=1. Markers on the halt/restart path ("erhai-halt: ..." on the console, so the pstore mailbox keeps
+ * them): PEHaltRestart's entry and exit, each phase of IOPMrootDomain::handlePlatformHaltRestart, every priority client and
+ * halt/restart platform action with its return, the IOPM quiesce request and every request that blocks it (attach and retire),
+ * the platform's haltRestart, here the PSCI call and its result if it returns; at the 30 s timeout the phase that did not end.
+ * Off by default: nothing changes.
+ */
+TUNABLE(uint32_t, erhai_halt_trace, "erhai-halt-trace", 0);
+
 __attribute__((noreturn))
 void
 halt_all_cpus(boolean_t reboot)
@@ -1621,11 +1630,20 @@ halt_all_cpus(boolean_t reboot)
 	 * SMC, which Gunyah does not route to PSCI. Natively (the HLOS at EL1) it is "smc", the firmware's PSCI.
 	 */
 	{
+		if (erhai_halt_trace) {
+			printf("erhai-halt: PSCI %s (0x%x) through %s\n", reboot ? "SYSTEM_RESET" : "SYSTEM_OFF", reboot ? 0x84000009U : 0x84000008U,
+			    ml_psci_conduit == ML_PSCI_CONDUIT_SMC ? "smc" : "hvc");
+			__builtin_arm_dsb(0xf);
+		}
 		register uint64_t x0 __asm__("x0") = reboot ? 0x84000009ULL : 0x84000008ULL;
 		if (ml_psci_conduit == ML_PSCI_CONDUIT_SMC) {
 			__asm__ volatile ("smc #0" : "+r"(x0) : : "x1", "x2", "x3", "memory");
 		} else {
 			__asm__ volatile ("hvc #0" : "+r"(x0) : : "x1", "x2", "x3", "memory");
+		}
+		if (erhai_halt_trace) {
+			printf("erhai-halt: PSCI %s returned %d\n", reboot ? "SYSTEM_RESET" : "SYSTEM_OFF", (int32_t)x0);
+			__builtin_arm_dsb(0xf);
 		}
 	}
 #endif
