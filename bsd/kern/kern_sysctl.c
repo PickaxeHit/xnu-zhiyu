@@ -2376,6 +2376,24 @@ SYSCTL_PROC(_kern, OID_AUTO, bootargs,
     NULL, 0,
     sysctl_sysctl_bootargs, "A", "bootargs");
 
+#if defined(__arm64__)
+/* k27 0076: the whole merged boot-args (DarwinBoot's line plus the ADT's tail, 0066) for our own readers. kern.bootargs above
+ * keeps its 1024-byte whole-argument answer for the fixed-size readers. No kernel-stack copy: sysctl_io_string() reads
+ * PE_boot_args() itself; a size-only query reports the real strlen+1, a shorter buffer gets ENOMEM, never a silent prefix.
+ */
+STATIC int
+sysctl_erhai_bootargs
+(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+{
+	return sysctl_io_string(req, PE_boot_args(), 0, 0, NULL);
+}
+
+SYSCTL_PROC(_kern, OID_AUTO, erhai_bootargs,
+    CTLFLAG_LOCKED | CTLFLAG_RD | CTLFLAG_KERN | CTLTYPE_STRING,
+    NULL, 0,
+    sysctl_erhai_bootargs, "A", "Piano merged boot arguments (0066 ADT tail)");
+#endif
+
 STATIC int
 sysctl_kernelcacheuuid(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
 {
