@@ -3086,9 +3086,9 @@ ml_adopt_outside_memory(void)
 			const kern_return_t kr = pmap_adopt_outside_page(pn);
 
 			if (kr == KERN_PROTECTION_FAILURE) {
-				/* Another owner's memory: the rest of the run is left alone, so a run costs one refused load. */
-				refused += (uint32_t)atop(end - pa);
-				break;
+				/* Protected pages stay unmanaged; probe every page of the free run. */
+				refused++;
+				continue;
 			}
 			if (kr != KERN_SUCCESS) {
 				refused++;
