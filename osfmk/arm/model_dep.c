@@ -939,6 +939,12 @@ void
 SavePanicInfo(
 	const char *message, __unused void *panic_data, uint64_t panic_options, const char* panic_initiator)
 {
+#if defined(ARM64_BOARD_CONFIG_BCM2837)
+	/* This platform can boot with only a persistent console. */
+	if (!gPanicBase) {
+		return;
+	}
+#endif
 	/*
 	 * This should be initialized by the time we get here, but
 	 * if it is not, asserting about it will be of no use (it will
@@ -1014,6 +1020,12 @@ paniclog_flush()
 {
 	unsigned int panicbuf_length = 0;
 
+#if defined(ARM64_BOARD_CONFIG_BCM2837)
+	/* This platform can boot with only a persistent console. */
+	if (!gPanicBase) {
+		return;
+	}
+#endif
 	panicbuf_length = (unsigned int)(debug_buf_ptr - gPanicBase);
 	if (!debug_buf_ptr || !panicbuf_length) {
 		return;
