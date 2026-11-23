@@ -52,6 +52,10 @@
 #if __arm64__
 #include <machine/machine_routines.h>
 #include <arm/cpu_data_internal.h>
+#include <kern/kalloc.h>
+#include <kern/misc_protos.h>
+#include <pexpert/arm64/boot.h>
+#include <pexpert/pexpert.h>
 #endif
 
 #ifdef CONFIG_XNUPOST
@@ -631,6 +635,86 @@ console_pstore_init(void)
 	console_pstore = buf;
 	console_pstore_append((const char *)console_pstore_early, console_pstore_early_len);
 }
+
+#if __arm64__
+/* DarwinBoot accepts only 32-bit BGRX GOP modes in the boot video descriptor. */
+void
+console_dump_boot_framebuffer(void)
+{
+	const Boot_Video *v = &((const boot_args *)PE_state.bootArgs)->Video;
+	const unsigned long sw = v->v_width, sh = v->v_height, stride = v->v_rowBytes;
+	if (!sw || !sh || !v->v_baseAddr || (v->v_baseAddr & 3) || (stride & 3) ||
+	    sw > stride / 4 || (v->v_depth & kBootVideoDepthMask) != 32) {
+		printf("FBDUMP: unsupported boot video mode\n");
+		return;
+	}
+
+	/* Fit either orientation in 256 x 256; even a square is < 89 KiB on the console. */
+	const unsigned long scale = MAX(256ul, MAX(sw, sh));
+	const unsigned w = (unsigned)MAX(1ul, sw * 256 / scale);
+	const unsigned h = (unsigned)MAX(1ul, sh * 256 / scale);
+	const unsigned pixels = w * h, b64_size = ((pixels + 2) / 3) * 4;
+	const size_t alloc_size = pixels + b64_size + (b64_size + 75) / 76 + 96;
+	uint8_t *gray = kalloc_data(alloc_size, Z_WAITOK);
+	if (gray == NULL) {
+		printf("FBDUMP: thumbnail allocation failed\n");
+		return;
+	}
+
+	vm_size_t length = stride * sh;
+	vm_offset_t fb = io_map(v->v_baseAddr, length, VM_WIMG_WCOMB, VM_PROT_READ, true);
+	for (unsigned y = 0; y < h; y++) {
+		unsigned long top = y * sh / h, bottom = (y + 1) * sh / h;
+		for (unsigned x = 0; x < w; x++) {
+			unsigned long left = x * sw / w, right = (x + 1) * sw / w;
+			uint64_t sum = 0;
+			for (unsigned long sy = top; sy < bottom; sy++) {
+				const volatile uint32_t *row = (const volatile uint32_t *)(fb + sy * stride);
+				for (unsigned long sx = left; sx < right; sx++) {
+					uint32_t p = row[sx];
+					sum += 77 * ((p >> 16) & 255) + 150 * ((p >> 8) & 255) + 29 * (p & 255);
+				}
+			}
+			unsigned long count = (right - left) * (bottom - top);
+			gray[y * w + x] = (uint8_t)((sum + 128 * count) / (256 * count));
+		}
+	}
+	ml_io_unmap(trunc_page(fb), round_page((fb & PAGE_MASK) + length));
+
+	static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	char *text = (char *)(gray + pixels);
+	size_t n = snprintf(text, 64, "\nFBDUMP BEGIN %u %u GRAY8\n", w, h);
+	for (unsigned i = 0, column = 0; i < pixels; i += 3) {
+		uint32_t triple = (uint32_t)gray[i] << 16;
+		if (i + 1 < pixels) {
+			triple |= (uint32_t)gray[i + 1] << 8;
+		}
+		if (i + 2 < pixels) {
+			triple |= gray[i + 2];
+		}
+		text[n++] = alphabet[triple >> 18];
+		text[n++] = alphabet[(triple >> 12) & 63];
+		text[n++] = i + 1 < pixels ? alphabet[(triple >> 6) & 63] : '=';
+		text[n++] = i + 2 < pixels ? alphabet[triple & 63] : '=';
+		column += 4;
+		if (column == 76 || i + 3 >= pixels) {
+			text[n++] = '\n';
+			column = 0;
+		}
+	}
+	const char end[] = "FBDUMP END\n";
+	memcpy(text + n, end, sizeof(end) - 1);
+	n += sizeof(end) - 1;
+	/* One record keeps other CPUs' messages out of the base64. Avoid repainting
+	 * the display being diagnosed with hundreds of lines of console output. */
+	if (console_pstore != NULL) {
+		console_pstore_put(text, (int)n);
+	} else {
+		console_write(text, (int)n);
+	}
+	kfree_data(gray, alloc_size);
+}
+#endif /* __arm64__ */
 
 /**
  * Write a string of characters to the underlying video or serial console in a

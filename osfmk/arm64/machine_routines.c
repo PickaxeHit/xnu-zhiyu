@@ -1074,6 +1074,11 @@ erhai_reset_tick(thread_call_param_t p0 __unused, thread_call_param_t p1 __unuse
 	uint64_t now;
 	absolutetime_to_nanoseconds(mach_absolute_time(), &now);
 	if (now >= erhai_reset_after_ns) {
+		uint32_t dump = 0;
+		if (PE_parse_boot_argn("erhai-fbdump", &dump, sizeof(dump)) && dump == 1) {
+			sm8750_watchdog_ping();
+			console_dump_boot_framebuffer();
+		}
 		printf("erhai-reset-after: %llu s reached, PSCI SYSTEM_RESET\n", erhai_reset_after_ns / NSEC_PER_SEC);
 		delay(200000);
 		sm8750_psci_reset();

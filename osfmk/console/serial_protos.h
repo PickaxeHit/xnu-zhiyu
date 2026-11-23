@@ -88,6 +88,9 @@ extern bool enable_dklog_serial_output;
 
 void console_init(void);
 void console_pstore_init(void);
+#if __arm64__
+void console_dump_boot_framebuffer(void);
+#endif
 
 int _serial_getc(bool wait);
 int _vcgetc(bool wait);
