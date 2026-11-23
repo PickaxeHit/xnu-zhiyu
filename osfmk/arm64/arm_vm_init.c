@@ -31,6 +31,7 @@ extern volatile unsigned long long port_crumb; /* port bring-up breadcrumb (link
 #include <debug.h>
 
 #include <kern/assert.h>
+#include <console/serial_protos.h>
 #include <kern/misc_protos.h>
 #include <kern/monotonic.h>
 #include <mach/vm_types.h>
@@ -2353,6 +2354,9 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
 		va_l1 = va_l2_end;
 		cpu_l1_tte++;
 	}
+
+	/* The bootstrap VA allocator and its L3 tables now support ml_io_map. */
+	console_pstore_init();
 
 #if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR)
 	/*

@@ -87,6 +87,7 @@ extern bool disable_iolog_serial_output;
 extern bool enable_dklog_serial_output;
 
 void console_init(void);
+void console_pstore_init(void);
 
 int _serial_getc(bool wait);
 int _vcgetc(bool wait);

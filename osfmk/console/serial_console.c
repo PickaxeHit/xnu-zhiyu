@@ -44,6 +44,7 @@
 #include <console/serial_protos.h>
 #include <kern/startup.h>
 #include <kern/thread.h>
+#include <kern/debug.h>
 #include <kern/cpu_data.h>
 #include <kern/sched_prim.h>
 #include <libkern/section_keywords.h>
@@ -513,6 +514,124 @@ console_resume()
 	console_suspended = false;
 }
 
+/* Linux persistent_ram_buffer, shared with the firmware and boot loader. */
+#define PSTORE_SIG 0x43474244u
+#define PSTORE_EARLY_BYTES (32u * 1024u)
+
+struct pstore_buffer {
+	uint32_t signature;
+	uint32_t start;
+	uint32_t size;
+	uint8_t data[];
+};
+
+static volatile struct pstore_buffer *console_pstore;
+static uint32_t console_pstore_cap;
+static uint8_t console_pstore_early[PSTORE_EARLY_BYTES];
+static uint32_t console_pstore_early_len;
+static bool console_pstore_wanted = true;
+static bool console_pstore_busy;
+
+static void
+console_pstore_append(const char *str, uint32_t len)
+{
+	volatile struct pstore_buffer *buf = console_pstore;
+	uint32_t cap = console_pstore_cap;
+	uint32_t pos = buf->start;
+	if (pos == cap) {
+		pos = 0;
+	}
+	if (len > cap) {
+		str += len - cap;
+		len = cap;
+	}
+	for (uint32_t i = 0; i < len; i++) {
+		buf->data[pos++] = (uint8_t)str[i];
+		if (pos == cap) {
+			pos = 0;
+		}
+	}
+	/* ml_io_map gives us an uncached mapping. Commit data before metadata. */
+	__builtin_arm_dsb(0xf);
+	buf->size = MIN(buf->size + len, cap);
+	buf->start = pos;
+	__builtin_arm_dsb(0xf);
+}
+
+static void
+console_pstore_put(const char *str, int size)
+{
+	if (!console_pstore_wanted || size <= 0) {
+		return;
+	}
+	if (console_pstore == NULL) {
+		/* Only the boot CPU runs until the mapping is installed. */
+		for (int i = 0; i < size && console_pstore_early_len < PSTORE_EARLY_BYTES; i++) {
+			console_pstore_early[console_pstore_early_len++] = (uint8_t)str[i];
+		}
+		return;
+	}
+	boolean_t irq = ml_set_interrupts_enabled(FALSE);
+	while (!os_atomic_cmpxchg(&console_pstore_busy, false, true, acquire)) {
+		/* A debugger can have stopped the CPU holding the writer lock. */
+		if (debug_mode_active() || panic_active()) {
+			ml_set_interrupts_enabled(irq);
+			return;
+		}
+	}
+	console_pstore_append(str, (uint32_t)size);
+	os_atomic_store(&console_pstore_busy, false, release);
+	ml_set_interrupts_enabled(irq);
+}
+
+/* Rotate a partially filled ring back to append order if a previous
+ * writer left a split record that persistent_ram_save_old can decode. */
+static void
+pstore_reverse(volatile uint8_t *data, uint32_t len)
+{
+	for (uint32_t i = 0; i < len / 2; i++) {
+		uint8_t c = data[i];
+		data[i] = data[len - 1 - i];
+		data[len - 1 - i] = c;
+	}
+}
+
+void
+console_pstore_init(void)
+{
+	uint64_t base = 0, bytes = 0x40000;
+	if (!PE_parse_boot_argn("pstore-console", &base, sizeof(base)) || base == 0) {
+		console_pstore_wanted = false;
+		return;
+	}
+	(void)PE_parse_boot_argn("pstore-console-size", &bytes, sizeof(bytes));
+	if ((base & 3) || bytes < 0x10000 || bytes > 0x1000000 || base > UINT64_MAX - bytes) {
+		console_pstore_wanted = false;
+		return;
+	}
+	vm_offset_t offset = base & PAGE_MASK;
+	vm_offset_t va = ml_io_map(base - offset, round_page(bytes + offset));
+	if (va == 0) {
+		console_pstore_wanted = false;
+		return;
+	}
+	volatile struct pstore_buffer *buf = (volatile struct pstore_buffer *)(va + offset);
+	console_pstore_cap = (uint32_t)bytes - sizeof(*buf);
+	if (buf->signature != PSTORE_SIG || buf->size > console_pstore_cap || buf->start > buf->size) {
+		buf->size = 0;
+		buf->start = 0;
+		buf->signature = PSTORE_SIG;
+	} else if (buf->size < console_pstore_cap && buf->start != buf->size) {
+		uint32_t start = buf->start, size = buf->size;
+		pstore_reverse(buf->data, start);
+		pstore_reverse(buf->data + start, size - start);
+		pstore_reverse(buf->data, size);
+		buf->start = size;
+	}
+	console_pstore = buf;
+	console_pstore_append((const char *)console_pstore_early, console_pstore_early_len);
+}
+
 /**
  * Write a string of characters to the underlying video or serial console in a
  * synchronized manner. By synchronizing access to a global console buffer, this
@@ -531,90 +650,6 @@ console_resume()
  * @param str The string of characters to print.
  * @param size The number of characters in `str` to print.
  */
-
-/*
- * piano (k27 0055): pstore-console=<phys> [pstore-console-size=<bytes>, default 2 MiB; piano runs use 7 MiB, the whole cvp region] mirrors every console byte into a
- * RAM mailbox that survives a reset (piano: cvp@9cb00000, read back from Ubuntu with /dev/mem): a 256-byte header
- * ("DBGR" signature, then {start, size} 11 times) and the ring 11 times over (bitwise majority against DRAM bit decay). Ubuntu's own
- * ramoops zone does not work on piano (the firmware rewrites it each boot). A native boot leaves its log without a UART. Output before the mapping exists is kept in a static buffer
- * and copied in when console_pstore_init() runs (PE_init_platform, VM initialized). No boot arg: nothing changes.
- */
-#define PSTORE_SIG              0x52474244u     /* "DBGR": header and ring both stored PSTORE_COPIES (11) times */
-#define PSTORE_COPIES           11u
-#define PSTORE_HDR_BYTES        256u            /* sig, then PSTORE_COPIES {start, size} pairs at word 4 + 2k; data after */
-#define PSTORE_EARLY_BYTES      (32u * 1024u)
-static volatile uint32_t *console_pstore_hdr;   /* [0] sig, [1] start, [2] size, then data */
-static volatile uint8_t *console_pstore_data;
-static uint32_t console_pstore_cap;
-static uint64_t console_pstore_total;
-static uint8_t console_pstore_early[PSTORE_EARLY_BYTES];
-static uint32_t console_pstore_early_len;
-static bool console_pstore_wanted = true;       /* cleared when the boot arg is absent */
-
-static void
-console_pstore_put(const char *str, int size)
-{
-	if (!console_pstore_wanted || size <= 0) {
-		return;
-	}
-	if (console_pstore_hdr == NULL) {
-		for (int i = 0; i < size && console_pstore_early_len < PSTORE_EARLY_BYTES; i++) {
-			console_pstore_early[console_pstore_early_len++] = (uint8_t)str[i];
-		}
-		return;
-	}
-	uint64_t at = os_atomic_add_orig(&console_pstore_total, (uint64_t)size, relaxed);
-	for (int i = 0; i < size; i++) {
-		uint64_t o = (at + (uint64_t)i) % console_pstore_cap;
-		/* PSTORE_COPIES copies: piano's DRAM loses ~4 % of the bits of the region across any reset (measured 2026-11-10,
-		 * Ubuntu reboot and PSCI reset alike); the reader (UniXNU-piano tooling/native/xnu-log.py) takes the bitwise
-		 * majority, ~2e-6 residual bit errors with 11 copies. */
-		for (uint32_t k = 0; k < PSTORE_COPIES; k++) {
-			console_pstore_data[o + (uint64_t)k * console_pstore_cap] = (uint8_t)str[i];
-		}
-	}
-	uint64_t total = at + (uint64_t)size;
-	/* The header decays like the ring (2026-11-11: one flipped bit of the size cut the log's tail): PSTORE_COPIES copies. */
-	for (uint32_t k = 0; k < PSTORE_COPIES; k++) {
-		console_pstore_hdr[4 + 2 * k] = (uint32_t)(total % console_pstore_cap);
-		console_pstore_hdr[5 + 2 * k] = (uint32_t)(total < console_pstore_cap ? total : console_pstore_cap);
-	}
-	__builtin_arm_dsb(0xf);
-}
-
-void console_pstore_init(void);
-void
-console_pstore_init(void)
-{
-	uint64_t base = 0, bytes = 0x200000;
-
-	if (!PE_parse_boot_argn("pstore-console", &base, sizeof(base)) || base == 0) {
-		console_pstore_wanted = false;
-		return;
-	}
-	(void)PE_parse_boot_argn("pstore-console-size", &bytes, sizeof(bytes));
-	if (bytes < 0x10000 || bytes > 0x1000000) {
-		console_pstore_wanted = false;
-		return;
-	}
-	vm_offset_t va = ml_io_map((vm_offset_t)base, (vm_size_t)bytes);
-	if (va == 0) {
-		console_pstore_wanted = false;
-		return;
-	}
-	console_pstore_cap = ((uint32_t)bytes - PSTORE_HDR_BYTES) / PSTORE_COPIES;  /* data = PSTORE_COPIES copies of the ring after the header */
-	console_pstore_data = (volatile uint8_t *)(va + PSTORE_HDR_BYTES);
-	console_pstore_total = 0;
-	for (uint32_t w = 1; w < PSTORE_HDR_BYTES / 4; w++) {
-		((volatile uint32_t *)va)[w] = 0;
-	}
-	((volatile uint32_t *)va)[0] = PSTORE_SIG;
-	__builtin_arm_dsb(0xf);
-	console_pstore_hdr = (volatile uint32_t *)va;
-	console_pstore_put((const char *)console_pstore_early, (int)console_pstore_early_len);
-	printf("pstore-console: mirroring the console to 0x%llx (+0x%llx), %u early bytes\n", base, bytes, console_pstore_early_len);
-}
-
 void
 console_write(char *str, int size)
 {
@@ -705,11 +740,10 @@ console_write(char *str, int size)
 void
 console_write_unbuffered(char c)
 {
+	console_pstore_put(&c, 1);
 	if (disableConsoleOutput) {
 		return;
 	}
-
-	console_pstore_put(&c, 1);
 
 	_cnputc(c, true);
 }

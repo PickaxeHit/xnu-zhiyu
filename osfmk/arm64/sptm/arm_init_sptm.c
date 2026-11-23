@@ -26,6 +26,7 @@
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 
+#include <console/serial_protos.h>
 #include <arm64/lowglobals.h>
 #include <kern/ecc.h>
 #include <kern/timer_queue.h>
@@ -1026,6 +1027,7 @@ arm_init(boot_args *args, sptm_bootstrap_args_xnu_t *sptm_boot_args)
 	pmap_first_pnum = (ppnum_t)atop(gDramBase);
 
 	arm_vm_init(xmaxmem, args);
+	console_pstore_init();
 
 	if (debug_boot_arg) {
 		patch_low_glo();
