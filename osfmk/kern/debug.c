@@ -1396,6 +1396,11 @@ kdp_machine_reboot_type(unsigned int type, uint64_t debugger_flags)
 	if (virt_panic_spin && type == kPEPanicRestartCPU) {
 		panic_spin_forever();
 	}
+#if defined(__arm64__)
+	if (type == kPEPanicRestartCPU && panic_active()) {
+		console_dump_boot_framebuffer();
+	}
+#endif
 	if ((type == kPEPanicRestartCPU) && (debugger_flags & DEBUGGER_OPTION_SKIP_PANICEND_CALLOUTS)) {
 		PEHaltRestart(kPEPanicRestartCPUNoCallouts);
 	} else {
