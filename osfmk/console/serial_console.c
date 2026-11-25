@@ -674,6 +674,8 @@ static unsigned fbdump_width, fbdump_height, fbdump_capacity;
 #define FBDUMP_COPIES 17u
 #define FBDUMP_SLOT_BYTES 0x9000u
 #define FBDUMP_SLOT_OFFSET 0x200u
+#define FBDUMP_RGB332 3u
+#define FBDUMP_RGB332_RLE 4u
 
 struct fbdump_record {
 	uint8_t magic[8];
@@ -802,7 +804,7 @@ fbdump_encode_rle(const uint8_t *gray, unsigned pixels, uint8_t *encoded, unsign
 }
 
 static void
-fbdump_sample_frame(uint8_t *gray, unsigned w, unsigned h)
+fbdump_sample_frame(uint8_t *samples, unsigned w, unsigned h, bool rgb332)
 {
 	const Boot_Video *v = &((const boot_args *)PE_state.bootArgs)->Video;
 	const unsigned long sw = v->v_width, sh = v->v_height, stride = v->v_rowBytes;
@@ -811,16 +813,24 @@ fbdump_sample_frame(uint8_t *gray, unsigned w, unsigned h)
 		unsigned long top = y * sh / h, bottom = (y + 1) * sh / h;
 		for (unsigned x = 0; x < w; x++) {
 			unsigned long left = x * sw / w, right = (x + 1) * sw / w;
-			uint64_t sum = 0;
+			uint64_t red = 0, green = 0, blue = 0;
 			for (unsigned long sy = top; sy < bottom; sy++) {
 				const volatile uint32_t *row = (const volatile uint32_t *)(fb + sy * stride);
 				for (unsigned long sx = left; sx < right; sx++) {
 					uint32_t p = row[sx];
-					sum += 77 * ((p >> 16) & 255) + 150 * ((p >> 8) & 255) + 29 * (p & 255);
+					red += (p >> 16) & 255;
+					green += (p >> 8) & 255;
+					blue += p & 255;
 				}
 			}
 			unsigned long count = (right - left) * (bottom - top);
-			gray[y * w + x] = (uint8_t)((sum + 128 * count) / (256 * count));
+			if (rgb332) {
+				samples[y * w + x] = ((red / count) & 0xe0) |
+				    (((green / count) >> 3) & 0x1c) | ((blue / count) >> 6);
+			} else {
+				uint64_t sum = 77 * red + 150 * green + 29 * blue;
+				samples[y * w + x] = (uint8_t)((sum + 128 * count) / (256 * count));
+			}
 		}
 	}
 
@@ -885,14 +895,14 @@ console_dump_boot_framebuffer(void)
 			unsigned long scale = MAX((unsigned long)dimension, MAX(v->v_width, v->v_height));
 			unsigned width = (unsigned)MAX(1ul, v->v_width * dimension / scale);
 			unsigned height = (unsigned)MAX(1ul, v->v_height * dimension / scale);
-			fbdump_sample_frame(gray, width, height);
+			fbdump_sample_frame(gray, width, height, true);
 			unsigned bytes = fbdump_encode_rle(gray, width * height, encoded, FBDUMP_PAYLOAD_LIMIT);
 			if (bytes != 0) {
-				fbdump_save_mailbox(encoded, bytes, width, height, 2);
+				fbdump_save_mailbox(encoded, bytes, width, height, FBDUMP_RGB332_RLE);
 				return;
 			}
 			if (dimension == 160 && width * height <= FBDUMP_PAYLOAD_LIMIT) {
-				fbdump_save_mailbox(gray, width * height, width, height, 1);
+				fbdump_save_mailbox(gray, width * height, width, height, FBDUMP_RGB332);
 				return;
 			}
 		}
@@ -900,7 +910,7 @@ console_dump_boot_framebuffer(void)
 		return;
 	}
 	const unsigned w = fbdump_width, h = fbdump_height, pixels = w * h;
-	fbdump_sample_frame(gray, w, h);
+	fbdump_sample_frame(gray, w, h, false);
 
 	static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 	char *text = (char *)(gray + pixels);
