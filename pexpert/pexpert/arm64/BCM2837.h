@@ -35,6 +35,12 @@
 #define __ARM_COHERENT_CACHE__    1
 #define __ARM_DEBUG__             7
 #define __ARM64_PMAP_SUBPAGE_L1__ 1
+/*
+ * k27 0075: per-pmap page-table attributes (osfmk/arm/pmap): every user pmap takes the 4 KiB, level-0-rooted, 47-bit geometry
+ * (pmap_pt_attr_4k_u47, T0SZ_HW 17) while the kernel pmap keeps the native 39-bit level-1 one; sm8750-uva47=0 gives users the native
+ * one again behind 0010's shim. The configuration stock XNU runs 4 KiB Rosetta pmaps with on 16 KiB kernels.
+ */
+#define ARM_PARAMETERIZED_PMAP    1
 
 /* Explicit native ARMv8.1+ bring-up; the original A53 target has no PAN. */
 #if defined(XNU_NATIVE_PAN) && XNU_NATIVE_PAN

@@ -136,8 +136,12 @@ extern int PAGE_SHIFT_CONST;
 #if defined(XNU_PLATFORM_MacOSX) || defined(XNU_PLATFORM_DriverKit)
 #define MACH_VM_MAX_ADDRESS_RAW 0x00007FFFFE000000ULL
 #else
-/* macOS 27's libmalloc reserves fixed ranges up to 0x7d80000000+: use the whole 39-bit (T0SZ 25) user space, 32 MiB short of its end. */
-#define MACH_VM_MAX_ADDRESS_RAW 0x0000007FFE000000ULL
+/*
+ * k27 0075: 64-bit tasks get macOS's 47-bit user space (the pmap's 4 KiB level-0 root, T0SZ_HW 17), 32 MiB short of 2^47; V8's
+ * 1 TiB sandbox needs it. sm8750-uva47=0 caps the exec maps at 0010's 39-bit end, 0x7FFE000000, at run time (pmap.c,
+ * arm64_pmap_max_offset_default); macOS 27's libmalloc fixed ranges (up to 0x7d80000000+) lie under both.
+ */
+#define MACH_VM_MAX_ADDRESS_RAW 0x00007FFFFE000000ULL
 #endif
 
 /*
@@ -294,7 +298,7 @@ extern int PAGE_SHIFT_CONST;
 
 #if XNU_KERNEL_PRIVATE
 #define VM_KERNEL_STRIP_MASK            (-1ULL << (64 - T1SZ_BOOT))
-#define VM_USER_STRIP_MASK              (-1ULL >> (T0SZ_BOOT))
+#define VM_USER_STRIP_MASK              (-1ULL >> (T0SZ_HW))   /* k27 0075: the hardware TTBR0 width (47 bits), not the 39-bit pmap T0SZ_BOOT */
 #define _VM_KERNEL_STRIP_PTR(_va)       ({((_va) & 1ULL << 55) ? ((_va) | VM_KERNEL_STRIP_MASK) : ((_va) & VM_USER_STRIP_MASK);})
 #else /* XNU_KERNEL_PRIVATE */
 

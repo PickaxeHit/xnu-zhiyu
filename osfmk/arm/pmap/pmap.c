@@ -100,6 +100,8 @@
 #include <san/kasan.h>
 #include <sys/cdefs.h>
 
+#include "pmap_uva47_policy.h"   /* k27 0075 (UniXNU-piano tooling/k27/sm8750-uva47, host-tested) */
+
 #if defined(HAS_APPLE_PAC)
 #include <ptrauth.h>
 #endif
@@ -327,6 +329,43 @@ const struct page_table_attr * const native_pt_attr = &pmap_pt_attr_16k;
 const struct page_table_attr * const native_pt_attr = &pmap_pt_attr_4k;
 #endif /* !__ARM_16K_PG__ */
 
+#if !__ARM_16K_PG__ && ARM_PARAMETERIZED_PMAP
+/*
+ * k27 0075 "user VA 47-bit": the user pmaps' geometry (task, shared region, commpage pmaps). 0010 already runs TTBR0 at T0SZ_HW
+ * 17, a level-0 walk, through a one-entry level-0 shim in front of the 39-bit level-1 root; this attribute makes the pmap's own
+ * root that level-0 table: 4 KiB granule, root level (T0SZ_HW - 16) / 9 = 0 (256 entries, 2048 bytes, a page from
+ * pmap_tt1_allocate), 4 levels, the valid mask of T0SZ_HW (2^47 - 1, pmap->max 2^47), the commpage nested at level 1 as before.
+ * TTBR0 then takes the root itself. The kernel pmap keeps native_pt_attr (TTBR1, T1SZ_BOOT 25, level-1 root). It is the geometry
+ * stock XNU gives 4 KiB Rosetta pmaps on 16 KiB kernels. sm8750-uva47=0 gives user pmaps native_pt_attr and 0010's shim again
+ * (pmap_bootstrap). Decisions: pmap_uva47_policy.h.
+ */
+extern const struct page_table_attr pmap_pt_attr_4k_u47;
+const struct page_table_attr pmap_pt_attr_4k_u47 = {
+	.pta_level_info = pmap_table_level_info_4k,
+	.pta_root_level = (T0SZ_HW - 16) / 9,
+	.pta_commpage_level = PMAP_TT_L1_LEVEL,
+	.pta_max_level  = PMAP_TT_L3_LEVEL,
+	.pta_ops = &native_pt_ops,
+	.ap_ro = ARM_PTE_AP(AP_RORO),
+	.ap_rw = ARM_PTE_AP(AP_RWRW),
+	.ap_rona = ARM_PTE_AP(AP_RONA),
+	.ap_rwna = ARM_PTE_AP(AP_RWNA),
+	.ap_xn = ARM_PTE_PNX | ARM_PTE_NX,
+	.ap_x = ARM_PTE_PNX,
+	.pta_tcr_value  = (TCR_EL1_4KB & ~(TCR_T0SZ_MASK << TCR_T0SZ_SHIFT)) | (T0SZ_HW << TCR_T0SZ_SHIFT),
+	.pta_page_size  = 4096,
+	.pta_pagezero_size = 4096,
+	.pta_page_shift = 12,
+	.pta_va_valid_mask = ARM_PTE_REGION_MASK(T0SZ_HW),
+};
+_Static_assert(T0SZ_HW == SM8750_UVA_T0SZ_HW && T0SZ_BOOT == SM8750_UVA_T0SZ_LEGACY, "k27 0075: the policy's T0SZ values");
+_Static_assert((T0SZ_HW - 16) / 9 == PMAP_TT_L0_LEVEL, "k27 0075: the 47-bit user root is level 0");
+_Static_assert(MACH_VM_MAX_ADDRESS == SM8750_UVA47_MAX_ADDRESS, "k27 0075: vm_param.h's 64-bit map end is the policy's");
+
+/* sm8750-uva47 (default 1): user pmaps take pmap_pt_attr_4k_u47; =0: native_pt_attr behind 0010's shim, maps end at 0x7FFE000000. */
+SECURITY_READ_ONLY_LATE(bool) sm8750_uva47 = true;
+#endif /* !__ARM_16K_PG__ && ARM_PARAMETERIZED_PMAP */
+
 
 #if DEVELOPMENT || DEBUG
 int vm_footprint_suspend_allowed = 1;
@@ -527,6 +566,8 @@ _Static_assert((ARM64_MAX_OFFSET_DEVICE_SMALL > ARM64_MIN_MAX_ADDRESS) && (ARM64
 
 #  ifdef XNU_TARGET_OS_OSX
 SECURITY_READ_ONLY_LATE(vm_map_offset_t) arm64_pmap_max_offset_default = MACH_VM_MAX_ADDRESS;
+/* k27 0075: the largest 64-bit map end (ARM_PMAP_MAX_OFFSET_MAX): MACH_VM_MAX_ADDRESS, or 0x7FFE000000 with sm8750-uva47=0. */
+SECURITY_READ_ONLY_LATE(static vm_map_offset_t) sm8750_uva_max_offset = MACH_VM_MAX_ADDRESS;
 #  else
 SECURITY_READ_ONLY_LATE(vm_map_offset_t) arm64_pmap_max_offset_default = 0x0;
 #  endif
@@ -2386,6 +2427,17 @@ pmap_bootstrap(
 
 
 
+#if !__ARM_16K_PG__ && ARM_PARAMETERIZED_PMAP && defined(XNU_TARGET_OS_OSX)
+	{
+		/* k27 0075: before any user pmap (the commpage pmaps come later, in pmap_create_commpages) and before arm64_maxoffset. */
+		uint32_t uva47_arg = 1;
+		const bool uva47_present = PE_parse_boot_argn("sm8750-uva47", &uva47_arg, sizeof(uva47_arg));
+		sm8750_uva47 = sm8750_uva47_on(uva47_present, uva47_arg);
+		sm8750_uva_max_offset = sm8750_uva_max_address(sm8750_uva47);
+		arm64_pmap_max_offset_default = sm8750_uva_max_offset;
+		/* the console line comes from pmap_create_commpages: this early, no capture (USB console, kernel ring) keeps it */
+	}
+#endif /* !__ARM_16K_PG__ && ARM_PARAMETERIZED_PMAP && XNU_TARGET_OS_OSX */
 	if (PE_parse_boot_argn("arm_maxoffset", &maxoffset, sizeof(maxoffset))) {
 		maxoffset = trunc_page(maxoffset);
 		if ((maxoffset >= pmap_max_offset(FALSE, ARM_PMAP_MAX_OFFSET_MIN))
@@ -3123,6 +3175,12 @@ pmap_create_options_internal(
 #if ARM_PARAMETERIZED_PMAP
 	/* Default to the native pt_attr */
 	p->pmap_pt_attr = native_pt_attr;
+#if !__ARM_16K_PG__
+	if (sm8750_uva47) {
+		/* k27 0075: every user pmap (task, nested shared region, commpage) takes the 47-bit level-0 geometry */
+		p->pmap_pt_attr = &pmap_pt_attr_4k_u47;
+	}
+#endif /* !__ARM_16K_PG__ */
 #endif /* ARM_PARAMETERIZED_PMAP */
 #if __ARM_MIXED_PAGE_SIZE__
 	if (flags & PMAP_CREATE_FORCE_4K_PAGES) {
@@ -3153,25 +3211,36 @@ pmap_create_options_internal(
 	}
 
 	p->ttep = ml_static_vtop((vm_offset_t)p->tte);
-	p->hw_tte = pmap_tt1_allocate(p, pmap_root_alloc_size(p), 0);
-	if (!p->hw_tte) {
-		pmap_tt1_deallocate(p, p->tte, pmap_root_alloc_size(p), 0);
-		p->tte = NULL;
-		local_kr = KERN_RESOURCE_SHORTAGE;
-		goto tt1_alloc_fail;
+	if (sm8750_uva_needs_shim(pt_attr_root_level(pmap_get_pt_attr(p)))) {
+		/* 0010: a level-1 root behind a one-entry level-0 table, since the hardware walks TTBR0 from level 0 (T0SZ_HW 17) */
+		p->hw_tte = pmap_tt1_allocate(p, pmap_root_alloc_size(p), 0);
+		if (!p->hw_tte) {
+			pmap_tt1_deallocate(p, p->tte, pmap_root_alloc_size(p), 0);
+			p->tte = NULL;
+			local_kr = KERN_RESOURCE_SHORTAGE;
+			goto tt1_alloc_fail;
+		}
+		p->hw_ttep = ml_static_vtop((vm_offset_t)p->hw_tte);
+	} else {
+		/* k27 0075: a level-0 root is the table TTBR0 walks; no shim */
+		p->hw_tte = NULL;
+		p->hw_ttep = p->ttep;
 	}
-	p->hw_ttep = ml_static_vtop((vm_offset_t)p->hw_tte);
 	PMAP_TRACE(4, PMAP_CODE(PMAP__TTE), VM_KERNEL_ADDRHIDE(p), VM_KERNEL_ADDRHIDE(p->min), VM_KERNEL_ADDRHIDE(p->max), p->ttep);
 
-	/* nullify the translation table */
-	for (i = 0; i < tte_index_max; i++) {
+	/* nullify the translation table (k27 0075: all of the allocation, a page also for the 2048-byte level-0 root) */
+	const unsigned tte_alloc_max = (unsigned)(sm8750_uva_tt1_alloc_bytes(pmap_root_alloc_size(p), PAGE_SIZE, PMAP_ROOT_ALLOC_SIZE) /
+	    sizeof(tt_entry_t));
+	for (i = 0; i < tte_alloc_max; i++) {
 		p->tte[i] = ARM_TTE_TYPE_FAULT;
 	}
 
-	for (i = 0; i < tte_index_max; i++) {
-		p->hw_tte[i] = ARM_TTE_TYPE_FAULT;
+	if (p->hw_tte != NULL) {
+		for (i = 0; i < tte_index_max; i++) {
+			p->hw_tte[i] = ARM_TTE_TYPE_FAULT;
+		}
+		p->hw_tte[0] = (p->ttep & ARM_TTE_TABLE_MASK) | ARM_TTE_TYPE_TABLE | ARM_TTE_VALID;
 	}
-	p->hw_tte[0] = (p->ttep & ARM_TTE_TABLE_MASK) | ARM_TTE_TYPE_TABLE | ARM_TTE_VALID;
 
 	FLUSH_PTE();
 
@@ -3459,8 +3528,8 @@ pmap_destroy_internal(
 	if (pmap->hw_tte) {
 		pmap_tt1_deallocate(pmap, pmap->hw_tte, pmap_root_alloc_size(pmap), 0);
 		pmap->hw_tte = (tt_entry_t *) NULL;
-		pmap->hw_ttep = 0;
 	}
+	pmap->hw_ttep = 0;
 
 	assert((tt_free_entry_t*)pmap->tt_entry_free == NULL);
 
@@ -8087,7 +8156,9 @@ pmap_switch_user_ttb(pmap_t pmap, pmap_cpu_data_t *cpu_data_ptr)
 
 
 	if (pmap != kernel_pmap) {
-		set_mmu_ttb((pmap->hw_ttep & TTBR_BADDR_MASK) | (((uint64_t)pmap->hw_asid) << TTBR_ASID_SHIFT));
+		/* k27 0075: a level-0 root (no shim) is TTBR0 itself; a level-1 root goes through 0010's shim */
+		const pmap_paddr_t ttb = (pmap->hw_tte != NULL) ? pmap->hw_ttep : pmap->ttep;
+		set_mmu_ttb((ttb & TTBR_BADDR_MASK) | (((uint64_t)pmap->hw_asid) << TTBR_ASID_SHIFT));
 	} else if (!pmap_user_ttb_is_clear()) {
 		pmap_clear_user_ttb_internal();
 	}
@@ -11549,6 +11620,16 @@ pmap_create_commpages(vm_map_address_t *kernel_data_addr, vm_map_address_t *kern
 	*kernel_text_addr = 0;
 	*user_text_addr = 0;
 
+#if !__ARM_16K_PG__ && ARM_PARAMETERIZED_PMAP && defined(XNU_TARGET_OS_OSX)
+	/* k27 0075: the mode pmap_bootstrap chose, printed once the console is up (kernel_bootstrap_thread, before the first user pmap
+	 * that is not the commpage's), with the map end the exec maps get */
+	if (sm8750_uva47) {
+		printf("sm8750-uva47: user VA 47 bits (T0SZ 17, L0 root), map end 0x%llx\n", (unsigned long long)arm64_pmap_max_offset_default);
+	} else {
+		printf("sm8750-uva47: user VA 39 bits (sm8750-uva47=0), map end 0x%llx\n", (unsigned long long)arm64_pmap_max_offset_default);
+	}
+#endif
+
 #if XNU_MONITOR
 	data_pa = pmap_alloc_page_for_kern(0);
 	assert(data_pa);
@@ -12062,7 +12143,11 @@ pmap_max_64bit_offset(
 	} else if (option == ARM_PMAP_MAX_OFFSET_MIN) {
 		max_offset_ret = min_max_offset;
 	} else if (option == ARM_PMAP_MAX_OFFSET_MAX) {
+#ifdef XNU_TARGET_OS_OSX
+		max_offset_ret = sm8750_uva_max_offset;  /* k27 0075 */
+#else
 		max_offset_ret = MACH_VM_MAX_ADDRESS;
+#endif
 	} else if (option == ARM_PMAP_MAX_OFFSET_DEVICE) {
 		if (arm64_pmap_max_offset_default) {
 			max_offset_ret = arm64_pmap_max_offset_default;
@@ -13092,6 +13177,12 @@ pmap_user_va_bits(pmap_t pmap __unused)
 #if __ARM_MIXED_PAGE_SIZE__
 	uint64_t tcr_value = pmap_get_pt_attr(pmap)->pta_tcr_value;
 	return 64 - ((tcr_value >> TCR_T0SZ_SHIFT) & TCR_TSZ_MASK);
+#elif ARM_PARAMETERIZED_PMAP
+	/* k27 0075: from the pmap's attribute (47 with pmap_pt_attr_4k_u47, 39 native): pmap->max, core files, user_core */
+	if (pmap == PMAP_NULL) {
+		return 64 - T0SZ_BOOT;
+	}
+	return sm8750_uva_bits_from_mask(pt_attr_va_valid_mask(pmap_get_pt_attr(pmap)));
 #else
 	return 64 - T0SZ_BOOT;
 #endif

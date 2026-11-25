@@ -425,7 +425,9 @@ static int
 virtual_address_size SYSCTL_HANDLER_ARGS
 {
 #pragma unused(arg1, arg2, oidp)
-	int return_value = 64 - T0SZ_BOOT;
+	/* k27 0075: the width the hardware walks and strips TTBR0 addresses with (T0SZ_HW 17: 47 bits; the pmap's own 4 KiB user
+	 * geometry is 47 bits too, unless sm8750-uva47=0), not the 39-bit T0SZ_BOOT. CoreSymbolication and crashpad read it. */
+	int return_value = 64 - T0SZ_HW;
 	return SYSCTL_OUT(req, &return_value, sizeof(return_value));
 }
 
