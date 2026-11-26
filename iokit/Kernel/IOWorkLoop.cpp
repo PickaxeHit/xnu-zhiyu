@@ -707,14 +707,6 @@ IOWorkLoop::eventSourcePerformsWork(IOEventSource *inEventSource)
 	} else if (IOEventSource::kActive & inEventSource->flags) {
 		result = true;
 	}
-#if !__has_builtin(__builtin_load_member_function_pointer) && __has_feature(ptrauth_member_function_pointer_type_discrimination)
-	/*
-	 * Not with this compiler: without Apple clang's __builtin_load_member_function_pointer, OSMemberFunctionCast of a
-	 * virtual function is its virtual thunk, the same for every object, so every event source compared passive and an
-	 * IOInterruptEventSource never ran (IOMobileFramebufferLegacy's power state changes). Polling a passive source is
-	 * harmless (IOEventSource::checkForWork does nothing), so all are active unless marked kPassive.
-	 */
-#else
 	else if (controlG) {
 		void *  ptr1;
 		void *  ptr2;
@@ -726,7 +718,6 @@ IOWorkLoop::eventSourcePerformsWork(IOEventSource *inEventSource)
 			result = false;
 		}
 	}
-#endif
 
 	return result;
 }
