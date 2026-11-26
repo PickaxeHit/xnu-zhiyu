@@ -7890,23 +7890,20 @@ pmap_disconnect(
 boolean_t
 pmap_has_managed_page(ppnum_t first, ppnum_t last)
 {
-	if (ptoa(first) >= vm_last_phys) {
-		return FALSE;
+	const uint64_t begin = ptoa_64(first);
+	const uint64_t end = ptoa_64(last) + PAGE_SIZE;
+	const uint64_t main_begin = MAX(begin, vm_first_phys);
+	const uint64_t main_end = MIN(end, vm_last_phys);
+	if (main_begin < main_end && arm_vm_excluded_bytes(main_begin, main_end) < main_end - main_begin) {
+		return TRUE;
 	}
-	if (ptoa(last) < vm_first_phys) {
-		/* Below the span only the adopted pages of the memory outside it are managed. */
-		for (ppnum_t pn = first; pn <= last; pn++) {
-			if (ptoa(pn) >= vm_outside_last_phys) {
-				break;
-			}
-			if (pa_valid(ptoa(pn))) {
-				return TRUE;
-			}
+	const uint64_t outside_end = MIN(end, vm_outside_last_phys);
+	for (uint64_t pa = MAX(begin, vm_outside_first_phys); pa < outside_end; pa += PAGE_SIZE) {
+		if (pa_valid(pa)) {
+			return TRUE;
 		}
-		return FALSE;
 	}
-
-	return TRUE;
+	return FALSE;
 }
 
 /*

@@ -455,9 +455,35 @@ phystokv(pmap_paddr_t pa)
 	return pa - gPhysBase + gVirtBase;
 }
 
+int
+arm_aperture_contains_pa(unsigned long long address)
+{
+	const pmap_paddr_t pa = (pmap_paddr_t)address;
+	if (pa - gPhysBase < gPhysSize) {
+		pmap_paddr_t base, end;
+		return !arm_vm_excluded_range(pa, &base, &end) || base > pa;
+	}
+	return pa >= arm_vm_outside_base && pa < arm_vm_outside_end &&
+	       pmap_valid_page((ppnum_t)atop(pa));
+}
+
 vm_map_address_t
 phystokv_range(pmap_paddr_t pa, vm_size_t *max_len)
 {
+	pmap_paddr_t hole, end;
+	if (arm_vm_excluded_range(pa, &hole, &end)) {
+		if (hole <= pa) {
+			panic("phystokv_range: excluded PA 0x%llx", (unsigned long long)pa);
+		}
+		*max_len = MIN(*max_len, hole - pa);
+	}
+	if (arm_vm_outside_base <= pa && pa < arm_vm_outside_end) {
+		if (!pmap_valid_page((ppnum_t)atop(pa))) {
+			panic("phystokv_range: unmanaged outside PA 0x%llx", (unsigned long long)pa);
+		}
+		*max_len = MIN(*max_len, PAGE_SIZE - (pa & PAGE_MASK));
+	}
+
 
 	vm_size_t len;
 	for (size_t i = 0; (i < PTOV_TABLE_SIZE) && (ptov_table[i].len != 0); i++) {
@@ -655,8 +681,11 @@ arm_vm_outside_add(uint64_t base, uint64_t end, const uint8_t *reserved, unsigne
 	/* Whole pages only; a page partly outside the run is not the kernel's. */
 	base = (base + PAGE_MASK) & ~((uint64_t)PAGE_MASK);
 	end &= ~((uint64_t)PAGE_MASK);
-	if (base >= end || arm_vm_outside_count >= ARM_VM_OUTSIDE_RANGES) {
+	if (base >= end) {
 		return;
+	}
+	if (arm_vm_outside_count == ARM_VM_OUTSIDE_RANGES) {
+		panic("outside memory range table full");
 	}
 	arm_vm_outside_table[arm_vm_outside_count].base = base;
 	arm_vm_outside_table[arm_vm_outside_count].end = end;

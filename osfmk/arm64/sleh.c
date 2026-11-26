@@ -611,8 +611,8 @@ arm64_platform_error(arm_saved_state_t *state, uint64_t esr, vm_offset_t far, pl
 	 * A probe of memory that may not be the kernel's (ml_memory_probe): the refused load is skipped and
 	 * the probe reports it.
 	 */
-	extern bool ml_memory_probe_fault(void);
-	if ((source == PLAT_ERR_SRC_SYNC) && ml_memory_probe_fault()) {
+	extern bool ml_memory_probe_fault(uint64_t pc, vm_offset_t far);
+	if ((source == PLAT_ERR_SRC_SYNC) && ml_memory_probe_fault(get_saved_state_pc(state), far)) {
 		add_saved_state_pc(state, 4);
 		return;
 	}

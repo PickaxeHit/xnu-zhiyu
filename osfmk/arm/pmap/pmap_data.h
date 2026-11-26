@@ -86,7 +86,7 @@ static inline bool
 pa_valid(pmap_paddr_t pa)
 {
 	if (__probable(pa >= vm_first_phys)) {
-		return pa < vm_last_phys;
+		return pa < vm_last_phys && !pmap_page_is_excluded((ppnum_t)atop(pa));
 	}
 	if ((pa < vm_outside_first_phys) || (pa >= vm_outside_last_phys)) {
 		return false;

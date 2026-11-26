@@ -4739,6 +4739,13 @@ vm_page_grab_finalize(vm_grab_options_t grab_options __kdebug_only, vm_page_t me
 		}
 	}
 
+	#if defined(__arm64__) && (DEBUG || DEVELOPMENT) && !CONFIG_SPTM
+	extern uint64_t ml_verify_allocation_high;
+	extern void ml_verify_allocated_page(ppnum_t);
+	if (__improbable(ml_verify_allocation_high != 0)) {
+		ml_verify_allocated_page(VM_PAGE_GET_PHYS_PAGE(mem));
+	}
+#endif
 	if (grab_options & VM_PAGE_GRAB_ZERO_FILL) {
 		vm_page_zero_fill(mem);
 	}

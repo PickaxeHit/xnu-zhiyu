@@ -348,7 +348,12 @@ __END_DECLS
  */
 extern unsigned long            gVirtBase, gPhysBase, gPhysSize;
 
+#if defined(__arm64__) && !CONFIG_SPTM
+extern int arm_aperture_contains_pa(unsigned long long addr);
+#define isphysmem(a)            arm_aperture_contains_pa((unsigned long long)(a))
+#else
 #define isphysmem(a)            (((vm_address_t)(a) - gPhysBase) < gPhysSize)
+#endif
 #define physmap_enclosed(a)     isphysmem(a)
 
 /*
@@ -358,7 +363,12 @@ extern unsigned long            gVirtBase, gPhysBase, gPhysSize;
  */
 #include <stdint.h>
 extern uint64_t                 gDramBase, gDramSize;
+#if defined(__arm64__) && !CONFIG_SPTM
+extern int arm_is_dram_address(uint64_t addr);
+#define is_dram_addr(addr) arm_is_dram_address((uint64_t)(addr))
+#else
 #define is_dram_addr(addr)      (((uint64_t)(addr) - gDramBase) < gDramSize)
+#endif
 
 #endif /* MACH_KERNEL_PRIVATE */
 

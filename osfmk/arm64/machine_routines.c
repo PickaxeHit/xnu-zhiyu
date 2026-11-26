@@ -3042,11 +3042,14 @@ uint32_t ml_outside_memory_refused;
  */
 static volatile uint32_t ml_memory_probe_cpu;        /* the probing CPU's number plus one */
 static volatile uint32_t ml_memory_probe_faulted;
+static volatile vm_offset_t ml_memory_probe_address;
+extern char ml_outside_probe_instruction[];
 
 bool
-ml_memory_probe_fault(void)
+ml_memory_probe_fault(uint64_t pc, vm_offset_t far)
 {
-	if (ml_memory_probe_cpu != (uint32_t)cpu_number() + 1) {
+	if (ml_memory_probe_cpu != (uint32_t)cpu_number() + 1 ||
+	    pc != (uintptr_t)ml_outside_probe_instruction || far != ml_memory_probe_address) {
 		return false;
 	}
 	ml_memory_probe_faulted = 1;
@@ -3060,9 +3063,10 @@ ml_memory_probe(vm_offset_t va)
 	bool readable;
 
 	simple_lock(&probe_lock, LCK_GRP_NULL);     /* preemption is off until the unlock */
+	ml_memory_probe_address = va;
 	ml_memory_probe_faulted = 0;
 	ml_memory_probe_cpu = (uint32_t)cpu_number() + 1;
-	__asm__ volatile ("ldr x9, [%0]" : : "r"(va) : "x9", "memory");
+	__asm__ volatile (".globl _ml_outside_probe_instruction\n_ml_outside_probe_instruction:\nldr x9, [%0]" : : "r"(va) : "x9", "memory");
 	__builtin_arm_isb(ISB_SY);
 	ml_memory_probe_cpu = 0;
 	readable = !ml_memory_probe_faulted;
@@ -3071,6 +3075,39 @@ ml_memory_probe(vm_offset_t va)
 }
 
 extern bool arm_vm_outside_range(unsigned int index, pmap_paddr_t *base, pmap_paddr_t *end);
+#if DEBUG || DEVELOPMENT
+uint64_t ml_verify_allocation_high;
+static uint32_t ml_verify_allocation_claimed;
+
+/* Only the VM allocator's exclusive, still-busy page is touched. Write two
+ * complete patterns, clean/invalidate to PoC and check every word. */
+void
+ml_verify_allocated_page(ppnum_t pn)
+{
+	const uint64_t pa = ptoa_64(pn);
+	const uint32_t bit = pa < gPhysBase ? 1 : (pa >= ml_verify_allocation_high ? 2 : 0);
+	if (!bit || (os_atomic_or_orig(&ml_verify_allocation_claimed, bit, relaxed) & bit)) {
+		return;
+	}
+	volatile uint64_t *page = (volatile uint64_t *)phystokv(pa);
+	for (unsigned int pass = 0; pass < 2; ++pass) {
+		const uint64_t pattern = pass ? 0x5a5a5a5a5a5a5a5aULL : 0xa5a5a5a5a5a5a5a5ULL;
+		for (size_t i = 0; i < PAGE_SIZE / sizeof(*page); ++i) {
+			page[i] = pattern ^ (pa + i);
+		}
+		FlushPoC_DcacheRegion((vm_offset_t)page, PAGE_SIZE);
+		for (size_t i = 0; i < PAGE_SIZE / sizeof(*page); ++i) {
+			if (page[i] != (pattern ^ (pa + i))) {
+				panic("memory verification failed at 0x%llx", (unsigned long long)pa);
+			}
+		}
+	}
+	bzero((void *)page, PAGE_SIZE);
+	printf("VM allocation write/read passed: %s pa=0x%llx bytes=%u passes=2\n",
+	    bit == 1 ? "outside" : "new high", (unsigned long long)pa, (unsigned int)PAGE_SIZE);
+}
+#endif
+
 
 __startup_func
 static void
@@ -3080,6 +3117,7 @@ ml_adopt_outside_memory(void)
 	uint32_t adopted = 0, refused = 0;
 
 	for (unsigned int i = 0; arm_vm_outside_range(i, &base, &end); i++) {
+		const uint32_t before = adopted, errors = refused;
 		for (pmap_paddr_t pa = base; pa < end; pa += PAGE_SIZE) {
 			const ppnum_t pn = (ppnum_t)atop(pa);
 
@@ -3097,6 +3135,8 @@ ml_adopt_outside_memory(void)
 			vm_page_create_canonical(pn);
 			adopted++;
 		}
+		printf("outside [0x%llx,0x%llx): %u adopted, %u refused\n",
+		    (unsigned long long)base, (unsigned long long)end, adopted - before, refused - errors);
 	}
 	if (adopted != 0) {
 		const uint64_t bytes = ptoa_64(adopted);
@@ -3107,6 +3147,9 @@ ml_adopt_outside_memory(void)
 		sane_size += bytes;
 		machine_info.max_mem += bytes;
 	}
+	#if DEBUG || DEVELOPMENT
+	(void)PE_parse_boot_argn("memory-verify-high", &ml_verify_allocation_high, sizeof(ml_verify_allocation_high));
+#endif
 	ml_outside_memory_pages = adopted;
 	ml_outside_memory_refused = refused;
 	printf("memory outside the span: %u pages adopted, %u refused\n", adopted, refused);

@@ -185,6 +185,23 @@ SECURITY_READ_ONLY_LATE(boolean_t) diversify_user_jop = TRUE;
 
 SECURITY_READ_ONLY_LATE(uint64_t) gDramBase;
 SECURITY_READ_ONLY_LATE(uint64_t) gDramSize;
+static SECURITY_READ_ONLY_LATE(uint64_t) boot_dram_banks[16][2];
+static SECURITY_READ_ONLY_LATE(unsigned int) boot_dram_bank_count;
+
+int
+arm_is_dram_address(uint64_t addr)
+{
+	if (!boot_dram_bank_count) {
+		return addr - gDramBase < gDramSize;
+	}
+	for (unsigned int i = 0; i < boot_dram_bank_count; ++i) {
+		if (addr - boot_dram_banks[i][0] < boot_dram_banks[i][1]) {
+			return 1;
+		}
+	}
+	return 0;
+}
+
 SECURITY_READ_ONLY_LATE(ppnum_t)  pmap_first_pnum;
 
 SECURITY_READ_ONLY_LATE(bool) serial_console_enabled = false;
@@ -584,6 +601,14 @@ arm_init(
 		panic("%s: Unable to find 'dram-size' entry in the 'chosen' DT node", __FUNCTION__);
 	}
 
+	const void *banks;
+	if (SecureDTGetProperty(chosen, "darwinboot-dram-banks", &banks, &dt_entry_size) == kSuccess) {
+		if (!dt_entry_size || dt_entry_size % sizeof(boot_dram_banks[0]) || dt_entry_size > sizeof(boot_dram_banks)) {
+			panic("invalid DDR bank list");
+		}
+		memcpy(boot_dram_banks, banks, dt_entry_size);
+		boot_dram_bank_count = dt_entry_size / sizeof(boot_dram_banks[0]);
+	}
 	gDramBase = *dram_base;
 	gDramSize = *dram_size;
 	pmap_first_pnum = (ppnum_t)atop(gDramBase);
