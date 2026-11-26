@@ -830,6 +830,7 @@ static uint32_t sm8750_sleep_wake = SM8750_SRC_POWER; /* sm8750-sleep-wake */
 static uint32_t sm8750_sleep_max_s;                /* sm8750-sleep-max: wake after S s (0 never) */
 static uint32_t sm8750_sleep_wdt = 1;              /* sm8750-sleep-wdt */
 static uint32_t sm8750_sleep_test_s, sm8750_sleep_test_count = 1;
+static uint32_t sm8750_gpio_hall = SM8750_GPIO_HALL, sm8750_gpio_kbd_status = SM8750_GPIO_KBD_STATUS;
 
 static volatile uint32_t *sm8750_spmi_core, *sm8750_spmi_cnfg, *sm8750_spmi_obsv;
 static uint32_t sm8750_spmi_count;
@@ -1000,11 +1001,11 @@ sm8750_sleep_hw_setup(void)
 			printf("sm8750-sleep: SPMI arbiter version %#x, %u APIDs: not v7, no power key wake\n", version, count);
 		}
 	}
-	erhai_hall = (volatile uint32_t *)ml_io_map(SM8750_TLMM + SM8750_GPIO_HALL * 0x1000ULL, 0x1000);
-	sm8750_kbd_status = (volatile uint32_t *)ml_io_map(SM8750_TLMM + SM8750_GPIO_KBD_STATUS * 0x1000ULL, 0x1000);
-	printf("sm8750-sleep: wake sources: power key and volume-down PON APID %d, cover gpio80 IO %#x, keyboard gpio95 INTR_CFG %#x, "
-	    "Type-C APID %d\n", sm8750_pon_apid, erhai_hall ? erhai_hall[1] : 0, sm8750_kbd_status ? sm8750_kbd_status[2] : 0,
-	    sm8750_typec_apid);
+	erhai_hall = (volatile uint32_t *)ml_io_map(SM8750_TLMM + (uint64_t)sm8750_gpio_hall * 0x1000ULL, 0x1000);
+	sm8750_kbd_status = (volatile uint32_t *)ml_io_map(SM8750_TLMM + (uint64_t)sm8750_gpio_kbd_status * 0x1000ULL, 0x1000);
+	printf("sm8750-sleep: wake sources: power key and volume-down PON APID %d, cover gpio%u IO %#x, keyboard gpio%u INTR_CFG %#x, "
+	    "Type-C APID %d\n", sm8750_pon_apid, sm8750_gpio_hall, erhai_hall ? erhai_hall[1] : 0, sm8750_gpio_kbd_status,
+	    sm8750_kbd_status ? sm8750_kbd_status[2] : 0, sm8750_typec_apid);
 }
 
 /* What the sources read before the suspend (thread context, interrupts on): an edge from there wakes. */
@@ -1750,6 +1751,12 @@ sm8750_sleep_init(void)
 	PE_parse_boot_argn("sm8750-sleep-max", &sm8750_sleep_max_s, sizeof(sm8750_sleep_max_s));
 	PE_parse_boot_argn("sm8750-sleep-wdt", &sm8750_sleep_wdt, sizeof(sm8750_sleep_wdt));
 	PE_parse_boot_argn("sm8750-sleep-test", &sm8750_sleep_test_s, sizeof(sm8750_sleep_test_s));
+	if (PE_parse_boot_argn("sm8750-sleep-hall-gpio", &sm8750_gpio_hall, sizeof(sm8750_gpio_hall)) && sm8750_gpio_hall >= 256) {
+		sm8750_gpio_hall = SM8750_GPIO_HALL;
+	}
+	if (PE_parse_boot_argn("sm8750-sleep-kbd-gpio", &sm8750_gpio_kbd_status, sizeof(sm8750_gpio_kbd_status)) && sm8750_gpio_kbd_status >= 256) {
+		sm8750_gpio_kbd_status = SM8750_GPIO_KBD_STATUS;
+	}
 	PE_parse_boot_argn("sm8750-sleep-test-count", &sm8750_sleep_test_count, sizeof(sm8750_sleep_test_count));
 	PE_parse_boot_argn("sm8750-sleep-cancel", &sm8750_sleep_cancel_on, sizeof(sm8750_sleep_cancel_on));            /* k27 0064 */
 	PE_parse_boot_argn("sm8750-sleep-cancel-test", &sm8750_sleep_cancel_test, sizeof(sm8750_sleep_cancel_test));

@@ -1693,7 +1693,11 @@ sm8750_rtc_setup(void)
 	const char *source = "sm8750-rtc-offset";
 	if (!PE_parse_boot_argn("sm8750-rtc-offset", &sm8750_rtc_offset, sizeof(sm8750_rtc_offset))) {
 		uint8_t cell[4];
-		if (sdam < 0 || sm8750_rtc_spmi_read((void *)(uintptr_t)sdam, SM8750_RTC_SDAM_OFFSET, cell, 4) != 0) {
+		uint32_t sdam_off = SM8750_RTC_SDAM_OFFSET;
+		if (PE_parse_boot_argn("sm8750-rtc-sdam-offset", &sdam_off, sizeof(sdam_off)) && sdam_off > 0xfc) {
+			sdam_off = SM8750_RTC_SDAM_OFFSET;
+		}
+		if (sdam < 0 || sm8750_rtc_spmi_read((void *)(uintptr_t)sdam, (uint8_t)sdam_off, cell, 4) != 0) {
 			printf("sm8750-rtc: no sm8750-rtc-offset and the SDAM offset cell does not read: the calendar is not set from the RTC\n");
 			return -1;
 		}
