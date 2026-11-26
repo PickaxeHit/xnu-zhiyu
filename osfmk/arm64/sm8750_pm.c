@@ -1765,7 +1765,9 @@ sm8750_sleep_init(void)
 	} else if (sm8750_sleep_poll_ms > 1000) {
 		sm8750_sleep_poll_ms = 1000;
 	}
-	if (sm8750_sleep_test_s != 0 && sm8750_sleep_max_s == 0) {
+	uint32_t reset_after = 0;
+	if (sm8750_sleep_max_s == 0 && (sm8750_sleep_test_s != 0 ||
+	    (PE_parse_boot_argn("erhai-reset-after", &reset_after, sizeof(reset_after)) && reset_after != 0))) {
 		sm8750_sleep_max_s = 30;                   /* an unattended test always comes back */
 	}
 	sm8750_pm_probe();
