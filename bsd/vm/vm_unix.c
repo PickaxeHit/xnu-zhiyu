@@ -42,6 +42,7 @@
 #include <kern/task.h>
 #include <kern/thread.h>
 #include <kern/debug.h>
+#include <kern/backtrace.h>
 #include <kern/extmod_statistics.h>
 #include <mach/mach_traps.h>
 #include <mach/port.h>
@@ -844,6 +845,18 @@ log_unnest_badness(
 		} else {
 			last_unnest_log_time = tv.tv_sec;
 			shared_region_unnest_log_count = 0;
+		}
+	}
+
+	/* Opt-in diagnostic; bound stack logging to four suspect unnest events. */
+	if (shared_region_unnest_logging == 4 && s < lowest_unnestable_addr) {
+		static unsigned int samples;
+		if (__sync_fetch_and_add(&samples, 1) < 4) {
+			uintptr_t frames[16];
+			unsigned int count = backtrace(frames, 16, NULL, NULL);
+			for (unsigned int i = 0; i < count; ++i) {
+				printf("unnest caller[%u] = %p\n", i, (void *)frames[i]);
+			}
 		}
 	}
 
