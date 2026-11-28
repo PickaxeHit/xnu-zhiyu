@@ -744,6 +744,17 @@ log_stack_execution_failure(addr64_t vaddr, vm_prot_t prot)
  * 3+	- unthrottled logging of all unnesting events
  */
 int shared_region_unnest_logging = 1;
+static uint64_t shared_region_unnest_events, shared_region_unnest_unexpected;
+extern uint64_t shared_region_auth_remaps, shared_region_common_auth_mappings;
+SYSCTL_QUAD(_vm, OID_AUTO, shared_region_unnest_events, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &shared_region_unnest_events, "Shared region pmap unnest operations");
+SYSCTL_QUAD(_vm, OID_AUTO, shared_region_unnest_unexpected, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &shared_region_unnest_unexpected, "Unnests below the first writable mapping");
+SYSCTL_QUAD(_vm, OID_AUTO, shared_region_auth_remaps, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &shared_region_auth_remaps, "Per-task authenticated cache remaps");
+SYSCTL_QUAD(_vm, OID_AUTO, shared_region_common_auth_mappings, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &shared_region_common_auth_mappings, "Authenticated mappings signed in the shared map");
+
 
 SYSCTL_INT(_vm, OID_AUTO, shared_region_unnest_logging, CTLFLAG_RW | CTLFLAG_LOCKED,
     &shared_region_unnest_logging, 0, "");
@@ -821,6 +832,10 @@ log_unnest_badness(
 {
 	struct timeval  tv;
 
+	__atomic_fetch_add(&shared_region_unnest_events, 1, __ATOMIC_RELAXED);
+	if (s < lowest_unnestable_addr) {
+		__atomic_fetch_add(&shared_region_unnest_unexpected, 1, __ATOMIC_RELAXED);
+	}
 	if (shared_region_unnest_logging == 0) {
 		return;
 	}

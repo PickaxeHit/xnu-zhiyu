@@ -80,6 +80,20 @@
 #include <arm/misc_protos.h>
 #endif
 
+/* Native generic ARM64 keeps one hardware user PAC key set (cswitch.s).
+ * Its JOP IDs do not select different keys. Sign AUTH mappings once in the
+ * shared map, retaining both PAC fixups and copy-on-write protection, for the
+ * tasks that sign pointers. Tasks with their A keys off (arm64, not arm64e)
+ * still get the private unsigned remap, as on Apple's CPUs. */
+#if defined(BCM2837) && !XNU_VM_GUEST && !HAS_PARAVIRTUALIZED_PAC
+#define SHARED_REGION_COMMON_AUTH 1
+#else
+#define SHARED_REGION_COMMON_AUTH 0
+#endif
+
+uint64_t shared_region_auth_remaps;
+uint64_t shared_region_common_auth_mappings;
+
 /*
  * the following codes are used in the  subclass
  * of the DBG_MACH_SHAREDREGION class
@@ -1287,6 +1301,13 @@ vm_shared_region_auth_remap(vm_shared_region_t sr)
 		return KERN_SUCCESS;
 	}
 
+#if SHARED_REGION_COMMON_AUTH
+	/* The shared slid mappings are already signed with the one hardware key. */
+	if (use_ptr_auth) {
+		goto done;
+	}
+#endif
+
 	/*
 	 * Remap any sections with pointer authentications into the private map.
 	 */
@@ -1348,6 +1369,7 @@ vm_shared_region_auth_remap(vm_shared_region_t sr)
 		    tmp_entry->used_for_tpro &&
 		    task_has_tpro(task));
 
+		__atomic_fetch_add(&shared_region_auth_remaps, 1, __ATOMIC_RELAXED);
 		map_addr = si->si_slid_address;
 		kr = mach_vm_map_kernel(task->map,
 		    vm_sanitize_wrap_addr_ref(&map_addr),
@@ -2697,12 +2719,12 @@ vm_shared_region_slide_mapping(
 	if (sr->sr_cpu_type == CPU_TYPE_ARM64 &&
 	    sr->sr_cpu_subtype == CPU_SUBTYPE_ARM64E &&
 	    !(prot & VM_PROT_NOAUTH)) {
+		si->si_ptrauth = TRUE;
 		if (sr->sr_next_auth_section == sr->sr_num_auth_section) {
 			printf("Too many auth/private sections for shared region!!\n");
 			kr = KERN_INVALID_ARGUMENT;
 			goto done;
 		}
-		si->si_ptrauth = TRUE;
 		sr->sr_auth_section[sr->sr_next_auth_section++] = si;
 		/*
 		 * Remember the shared region, since that's where we'll
@@ -2710,11 +2732,44 @@ vm_shared_region_slide_mapping(
 		 * will need to take a reference to it.
 		 */
 		si->si_shared_region = sr;
+#if SHARED_REGION_COMMON_AUTH
+		/*
+		 * The recorded slide info serves the tasks that do not sign pointers
+		 * (arm64, A keys off): vm_shared_region_auth_remap() maps it into each of
+		 * them privately, slid unsigned (key 0). The tasks that sign share the
+		 * mapping slid below, signed once with the fixed hardware key. It gets a
+		 * slide info of its own, owned by its pager, so the shared region and the
+		 * pager do not hold each other.
+		 */
+		{
+			vm_shared_region_slide_info_entry_t shared_entry;
+			vm_shared_region_slide_info_t shared_si;
+
+			shared_entry = kalloc_data((vm_size_t)slide_info_size, Z_WAITOK);
+			if (shared_entry == NULL) {
+				/* The recorded slide info belongs to the shared region now. */
+				si = NULL;
+				slide_info_entry = NULL;
+				kr = KERN_RESOURCE_SHORTAGE;
+				goto done;
+			}
+			memcpy(shared_entry, slide_info_entry, (size_t)slide_info_size);
+			shared_si = kalloc_type(struct vm_shared_region_slide_info, Z_WAITOK | Z_NOFAIL);
+			*shared_si = *si;
+			shared_si->si_slide_info_entry = shared_entry;
+			shared_si->si_shared_region = NULL;
+			vm_object_reference(shared_si->si_slide_object);
+			si = shared_si;
+			slide_info_entry = shared_entry;
+		}
+#else
 		kr = KERN_SUCCESS;
 		goto done;
+#endif
+	} else {
+		si->si_ptrauth = FALSE;
+		si->si_shared_region = NULL;
 	}
-	si->si_shared_region = NULL;
-	si->si_ptrauth = FALSE;
 #endif /* __has_feature(ptrauth_calls) */
 
 	/*
@@ -2739,7 +2794,11 @@ vm_shared_region_slide_mapping(
 	 */
 
 	/* create a "shared_region" sliding pager */
-	sr_pager = shared_region_pager_setup(VME_OBJECT(tmp_entry), VME_OFFSET(tmp_entry), si, 0);
+	uint64_t pager_jop_key = 0;
+#if SHARED_REGION_COMMON_AUTH && __has_feature(ptrauth_calls)
+	pager_jop_key = si->si_ptrauth ? ml_default_jop_pid() : 0;
+#endif
+	sr_pager = shared_region_pager_setup(VME_OBJECT(tmp_entry), VME_OFFSET(tmp_entry), si, pager_jop_key);
 	if (sr_pager == MEMORY_OBJECT_NULL) {
 		kr = KERN_RESOURCE_SHORTAGE;
 		goto done;
@@ -2783,6 +2842,11 @@ vm_shared_region_slide_mapping(
 	    (uint64_t) tmp_entry->vme_start,
 	    tmp_entry);
 
+#if SHARED_REGION_COMMON_AUTH && __has_feature(ptrauth_calls)
+	if (si->si_ptrauth) {
+		__atomic_fetch_add(&shared_region_common_auth_mappings, 1, __ATOMIC_RELAXED);
+	}
+#endif
 	/* success! */
 	kr = KERN_SUCCESS;
 
