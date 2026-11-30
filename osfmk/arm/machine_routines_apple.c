@@ -269,10 +269,10 @@ ml_non_arm64e_user_jop_pid(void)
 	return generate_jop_key();
 #else
 	/*
-	 * Keys-off processes (AMFI asks for it, for sh among others) cannot really run without the hardware keys here, as those are
-	 * not switched per process: their cache pointers have to be signed just the same, so the key is nonzero as for any other.
+	 * Keys-off processes run with every user key off at EL0 (locore.s, NOJOP_SCTLR) and nothing is signed for them: zero, for
+	 * "the user keys are not in use".
 	 */
-	return 1;
+	return 0;
 #endif /* HAS_PARAVIRTUALIZED_PAC */
 }
 #endif /* HAS_APPLE_PAC */

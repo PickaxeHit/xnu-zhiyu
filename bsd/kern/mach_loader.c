@@ -1158,12 +1158,10 @@ load_machfile(
 	 * arm64e plugin hosts currently run with JOP keys disabled, since they
 	 * may need to run arm64 plugins.
 	 */
-#if !defined(BCM2837)
 	if (imgp->ip_flags & IMGPF_3P_PLUGINS) {
 		imgp->ip_flags |= IMGPF_NOJOP;
 		pmap_disable_user_jop(pmap);
 	}
-#endif /* !BCM2837 */
 
 #if CONFIG_ROSETTA
 	/* Disable JOP keys if the Rosetta runtime being used isn't arm64e */
