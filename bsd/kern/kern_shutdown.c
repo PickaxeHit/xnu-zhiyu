@@ -70,6 +70,9 @@
 #include <IOKit/IOMessage.h>
 
 #include <sys/kdebug.h>
+#if defined(__arm64__) && defined(XNU_VM_GUEST)
+extern void sm8750_reboot_begin(int halt);
+#endif
 
 uint32_t system_inshutdown = 0;
 uint32_t final_shutdown_stage = 0;
@@ -198,6 +201,10 @@ reboot_kernel(int howto, char *message)
 		}
 		return EBUSY;
 	}
+#if defined(__arm64__) && defined(XNU_VM_GUEST)
+	/* The boot guard ends a restart or power-off that never reaches the firmware (osfmk/arm64/machine_routines.c) */
+	sm8750_reboot_begin((howto & RB_HALT) != 0);
+#endif
 
 	lck_mtx_lock(&vm_swap_data_lock);
 
