@@ -1449,6 +1449,7 @@ PESetGMTTimeOfDay(long secs)
 #if defined(__arm64__) && defined(XNU_VM_GUEST)
 /* k27 0060 (piano): the PMIC RTC, with sm8750-rtc=1 (osfmk/arm64/machine_routines.c) */
 extern "C" int sm8750_rtc_calendar(clock_sec_t *secs);
+extern "C" int sm8750_rtc_set_calendar(clock_sec_t secs);
 #endif
 
 void
@@ -1478,6 +1479,10 @@ PESetUTCTimeOfDay(clock_sec_t secs, clock_usec_t usecs)
 	if (gIOPlatform) {
 		gIOPlatform->setUTCTimeOfDay(secs, usecs * NSEC_PER_USEC);
 	}
+#if defined(__arm64__) && defined(XNU_VM_GUEST)
+	/* The PMIC RTC keeps it in its offset cell (osfmk/arm64/machine_routines.c), when sm8750-rtc=1 read it from there */
+	(void)sm8750_rtc_set_calendar(secs);
+#endif
 }
 
 coprocessor_type_t

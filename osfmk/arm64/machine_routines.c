@@ -1109,6 +1109,9 @@ erhai_reset_tick(thread_call_param_t p0 __unused, thread_call_param_t p1 __unuse
 #define SDAM_PPID       0x071u
 #define SDAM_REASON     0x48u
 
+/* Commands on the SPMI channels this file uses (the restart reason, the RTC and its offset cell): one at a time. */
+static SIMPLE_LOCK_DECLARE(sm8750_spmi_lock, 0);
+
 static bool
 sm8750_spmi_wait(volatile uint32_t *status)
 {
@@ -1150,19 +1153,23 @@ sm8750_set_restart_reason(uint8_t reason, const char *who)
 	if (obsv_page == 0 || chnl == NULL) {
 		return -4;
 	}
+	simple_lock(&sm8750_spmi_lock, LCK_GRP_NULL);
 	obsv[0] = (1u << 27) | (SDAM_REASON << 4);             /* read 1 byte */
 	if (!sm8750_spmi_wait(&obsv[2])) {
+		simple_unlock(&sm8750_spmi_lock);
 		return -5;
 	}
 	uint8_t old = (uint8_t)obsv[6];
 	chnl[4] = (uint32_t)((old & 1) | (uint8_t)(reason << 1));
 	chnl[0] = (0u << 27) | (SDAM_REASON << 4);              /* write 1 byte */
 	if (!sm8750_spmi_wait(&chnl[2])) {
+		simple_unlock(&sm8750_spmi_lock);
 		return -6;
 	}
 	obsv[0] = (1u << 27) | (SDAM_REASON << 4);
 	(void)sm8750_spmi_wait(&obsv[2]);
 	uint8_t now = (uint8_t)obsv[6];
+	simple_unlock(&sm8750_spmi_lock);
 	printf("%s: SDAM restart reason 0x%02x -> 0x%02x (APID %u)\n", who, old, now, apid);
 	return (now >> 1) == reason ? 0 : -7;                    /* k27 0063: the read-back must say it */
 }
@@ -1606,9 +1613,9 @@ STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, erhai_boot_guard_init);
  * through EE 0's observer channel like 0057's reads, plus an offset: sm8750-rtc-offset=N when given (UTC - count, measured
  * once against a reference clock), else the 4-byte LE cell at 0x72 of the SID 0 SDAM (PPID 0x071), where Linux's
  * rtc-pm8xxx keeps it in Ubuntu's DT (nvmem cell "offset"; the driver read as the specification only). A stopped counter,
- * a failed read or a sum outside [2026, 2100) leaves the answer at 0, and settime.sh then still sets droidvm-utc. Read only:
- * nothing is written to the PMIC; PESetUTCTimeOfDay stays the platform's no-op, so a time set from userland lasts until the
- * reboot. The arithmetic is sm8750_rtc.h (UniXNU-piano package/Sm8750Power/PmicRtc.h, host-tested there).
+ * a failed read or a sum outside [2026, 2100) leaves the answer at 0, and settime.sh then still sets droidvm-utc. The counter
+ * is never written; PESetUTCTimeOfDay writes the offset cell (sm8750_rtc_set_calendar below). The arithmetic is sm8750_rtc.h
+ * (UniXNU-piano package/Sm8750Power/PmicRtc.h, host-tested there).
  */
 #include "sm8750_rtc.h"
 
@@ -1617,6 +1624,9 @@ static volatile uint32_t *sm8750_rtc_obsv;  /* EE 0's observer channels, 0x20 by
 static int sm8750_rtc_apid = -1;
 static uint32_t sm8750_rtc_offset;
 static bool sm8750_rtc_logged;
+static int sm8750_rtc_sdam_apid = -1;                /* the SDAM's APID when EE 0 owns it: only the owner's channel writes */
+static volatile uint32_t *sm8750_rtc_sdam_chnl;      /* its read/write channel */
+static uint8_t sm8750_rtc_sdam_cell = SM8750_RTC_SDAM_OFFSET;
 
 /* The APID of a PPID; one owned by EE 0 wins over another (observer reads need no ownership). */
 static int
@@ -1645,11 +1655,14 @@ sm8750_rtc_spmi_read(void *ctx, uint8_t reg, uint8_t *value, unsigned n)
 	if (n == 0 || n > 8) {
 		return -1;
 	}
+	simple_lock(&sm8750_spmi_lock, LCK_GRP_NULL);
 	ch[0] = (1u << 27) | ((uint32_t)reg << 4) | (n - 1);   /* extended read */
 	if (!sm8750_spmi_wait(&ch[2])) {
+		simple_unlock(&sm8750_spmi_lock);
 		return -1;
 	}
 	uint32_t lo = ch[6], hi = n > 4 ? ch[7] : 0;
+	simple_unlock(&sm8750_spmi_lock);
 	for (unsigned b = 0; b < n; b++) {
 		value[b] = (uint8_t)((b < 4 ? lo : hi) >> (8 * (b & 3)));
 	}
@@ -1703,9 +1716,16 @@ sm8750_rtc_setup(void)
 		}
 		sm8750_rtc_offset = sm8750_rtc_le32(cell);
 		source = "the SDAM cell";
+		sm8750_rtc_sdam_cell = (uint8_t)sdam_off;
+		if (sdam_owner == 0) {
+			sm8750_rtc_sdam_chnl = (volatile uint32_t *)ml_io_map(SPMI_CHNL + 0x1000ULL * (uint32_t)sdam, 0x1000);
+			sm8750_rtc_sdam_apid = sm8750_rtc_sdam_chnl != NULL ? sdam : -1;
+		}
 	}
 	sm8750_rtc_apid = rtc;
-	printf("sm8750-rtc: RTC_RW APID %d (owner EE %u), EN_CTL %#x, offset %u from %s\n", rtc, rtc_owner, en, sm8750_rtc_offset, source);
+	printf("sm8750-rtc: RTC_RW APID %d (owner EE %u), EN_CTL %#x, offset %u from %s; %s\n", rtc, rtc_owner, en, sm8750_rtc_offset,
+	    source, sm8750_rtc_sdam_apid >= 0 ? "a time set from now on is kept in the SDAM cell" :
+	    "a time set is not kept (the offset is not EE 0's SDAM cell)");
 	return 0;
 }
 
@@ -1745,6 +1765,51 @@ sm8750_rtc_calendar(clock_sec_t *secs)
 	}
 	*secs = utc;
 	return 0;
+}
+
+int sm8750_rtc_set_calendar(clock_sec_t secs);
+
+/*
+ * The calendar was set (settimeofday, as timed's first step after the network comes): keep it the way Linux's rtc-pm8xxx keeps
+ * a time without allow-set-time, by writing the offset cell (UTC - count, 4 bytes LE) and leaving the counter alone. The next
+ * boot, of macOS or of Linux, then starts from this time without a network. Only with the SDAM cell as the offset's source,
+ * only when EE 0 owns that SDAM (its channel is the one that writes), only a date in [2026, 2100); the cell is read back.
+ */
+int
+sm8750_rtc_set_calendar(clock_sec_t secs)
+{
+	if (sm8750_rtc_state == 0) {
+		sm8750_rtc_state = sm8750_rtc_setup() == 0 ? 1 : -1;
+	}
+	if (sm8750_rtc_state != 1 || sm8750_rtc_sdam_apid < 0 || secs >= SM8750_RTC_UTC_MAX || !sm8750_rtc_plausible((uint32_t)secs)) {
+		return -1;
+	}
+	uint32_t count = 0;
+	if (sm8750_rtc_read_count(sm8750_rtc_spmi_read, (void *)(uintptr_t)sm8750_rtc_apid, &count) != 0) {
+		printf("sm8750-rtc: the time set is not kept: the RDATA read failed\n");
+		return -1;
+	}
+	const uint32_t offset = (uint32_t)secs - count, was = sm8750_rtc_offset;
+	if (offset == was) {
+		return 0;
+	}
+	uint8_t back[4] = {0};
+	simple_lock(&sm8750_spmi_lock, LCK_GRP_NULL);
+	sm8750_rtc_sdam_chnl[4] = offset;                                               /* WDATA0, bytes 0..3 */
+	sm8750_rtc_sdam_chnl[0] = (0u << 27) | ((uint32_t)sm8750_rtc_sdam_cell << 4) | 3; /* extended write, 4 bytes */
+	const bool written = sm8750_spmi_wait(&sm8750_rtc_sdam_chnl[2]);
+	simple_unlock(&sm8750_spmi_lock);
+	const bool read = written && sm8750_rtc_spmi_read((void *)(uintptr_t)sm8750_rtc_sdam_apid, sm8750_rtc_sdam_cell, back, 4) == 0;
+	const bool kept = read && sm8750_rtc_le32(back) == offset;
+	if (kept) {
+		sm8750_rtc_offset = offset;
+	}
+	struct sm8750_rtc_date d;
+	sm8750_rtc_civil((uint32_t)secs, &d);
+	printf("sm8750-rtc: the calendar set to %04u-%02u-%02u %02u:%02u:%02u UTC: offset %u -> %u in the SDAM cell %#x (APID %d): %s\n",
+	    d.year, d.month, d.day, d.hour, d.minute, d.second, was, offset, sm8750_rtc_sdam_cell, sm8750_rtc_sdam_apid,
+	    kept ? "kept" : !written ? "the write failed" : !read ? "the read-back failed" : "the read-back differs");
+	return kept ? 0 : -1;
 }
 #endif /* defined(XNU_VM_GUEST) */
 
