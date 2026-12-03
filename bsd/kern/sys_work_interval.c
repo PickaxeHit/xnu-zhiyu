@@ -84,9 +84,21 @@ work_interval_ctl(__unused proc_t p, struct work_interval_ctl_args *uap,
 			return error;
 		}
 
-		if ((error = priv_check_cred(kauth_cred_get(), PRIV_WORK_INTERVAL, 0)) != 0) {
-			native_wi_note("priv", error, 0, create_params.wicp_create_flags);
-			return error;
+		uint32_t flags = create_params.wicp_create_flags;
+		uint32_t type = flags & WORK_INTERVAL_TYPE_MASK;
+
+		if (flags & WORK_INTERVAL_FLAG_UNRESTRICTED) {
+			if (!(flags & WORK_INTERVAL_FLAG_GROUP) ||
+			    (type != WORK_INTERVAL_TYPE_DEFAULT && type != WORK_INTERVAL_TYPE_COREAUDIO &&
+			    type != WORK_INTERVAL_TYPE_CA_CLIENT)) {
+				return EINVAL;
+			}
+		} else if (type != WORK_INTERVAL_TYPE_CA_CLIENT) {
+			error = priv_check_cred(kauth_cred_get(), PRIV_WORK_INTERVAL, 0);
+			if (error) {
+				native_wi_note("priv", error, 0, flags);
+				return error;
+			}
 		}
 
 		create_args = (struct kern_work_interval_create_args) {
