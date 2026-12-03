@@ -349,6 +349,11 @@ work_interval_deallocate(struct work_interval *work_interval)
 	if (work_interval_telemetry_data_enabled(work_interval)) {
 		recount_work_interval_deinit(&work_interval->wi_recount);
 	}
+#if CONFIG_THREAD_GROUPS
+	if (work_interval->wi_group != NULL) {
+		thread_group_release(work_interval->wi_group);
+	}
+#endif
 	kfree_type(struct work_interval, work_interval);
 }
 
