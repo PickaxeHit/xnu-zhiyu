@@ -2689,6 +2689,24 @@ vm_map_locate_space_anywhere(
 		return KERN_NO_SPACE;
 	}
 
+#if defined(__arm64__) && !__ARM_16K_PG__
+	/*
+	 * 64-bit arm64e user binaries and allocators assume 16 KiB base and
+	 * allocation alignment even when the kernel runs with 4 KiB pages.
+	 * Enforce 16 KiB alignment only (without changing page size) on
+	 * non-fixed placements in 64-bit user task maps; leave kernel maps,
+	 * submaps, and shared regions unaffected.
+	 */
+	if (map->pmap != NULL &&
+	    !vm_kernel_map_is_kernel(map) &&
+	    !map->is_nested_map &&
+	    map->vmmap_sealed == VM_MAP_NOT_SEALED &&
+	    !pmap_is_nested(map->pmap) &&
+	    vm_map_is_64bit(map)) {
+		mask |= SIXTEENK_PAGE_MASK;
+	}
+#endif
+
 	/*
 	 * Validate range_id from flags and get associated range
 	 */

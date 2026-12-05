@@ -1650,13 +1650,21 @@ vm_map_store_find_space_random(
 	vm_map_t                map,
 	struct mach_vm_range    range,
 	vm_map_size_t           size,
+	vm_map_offset_t         mask,
 	vm_map_store_rsv_t     *rsv)
 {
-	vm_map_size_t total_size = range.max_address - range.min_address;
+	vm_map_offset_t min_addr;
 
-	if (size >= total_size) {
+	if (os_add_overflow(range.min_address, mask, &min_addr)) {
 		return KERN_NO_SPACE;
 	}
+	min_addr &= ~mask;
+	if (min_addr >= range.max_address ||
+	    range.max_address - min_addr <= size) {
+		return KERN_NO_SPACE;
+	}
+
+	vm_map_size_t total_size = range.max_address - min_addr;
 
 	assert(VM_MAP_PAGE_ALIGNED(size, VM_MAP_PAGE_MASK(map)));
 
@@ -1664,9 +1672,7 @@ vm_map_store_find_space_random(
 		vm_map_offset_t address = 0;
 		vms_slot_t      slot;
 
-		address = vm_map_trunc_page(range.min_address +
-		    (early_random() % (total_size - size)),
-		    VM_MAP_PAGE_MASK(map));
+		address = (min_addr + (early_random() % (total_size - size))) & ~mask;
 
 		slot = vm_map_store_lookup(map, address);
 		if (vms_slot_is_null(slot) && address + size <= vms_end(slot)) {
@@ -1693,7 +1699,7 @@ vm_map_store_find_space(
 	mask |= VM_MAP_PAGE_MASK(map);
 
 	if (!map->disable_vmentry_reuse && vmk_flags.vmf_random_addr) {
-		return vm_map_store_find_space_random(map, range, size, rsv);
+		return vm_map_store_find_space_random(map, range, size, mask, rsv);
 	}
 
 	if (vmk_flags.vmkf_last_free) {

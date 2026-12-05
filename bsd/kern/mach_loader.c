@@ -845,17 +845,26 @@ load_machfile(
 	 * Compute a random offset for ASLR, and an independent random offset for dyld.
 	 */
 	if (!(imgp->ip_flags & IMGPF_DISABLE_ASLR)) {
+		int aslr_shift = vm_map_page_shift(map);
+#if defined(__arm64__) && !__ARM_16K_PG__
+		if (result->is_64bit_addr && aslr_shift < SIXTEENK_PAGE_SHIFT) {
+			aslr_shift = SIXTEENK_PAGE_SHIFT;
+		}
+#endif
+		uint64_t shift_delta = (uint64_t)(aslr_shift - vm_map_page_shift(map));
+		uint64_t max_aslr_slots = vm_map_get_max_aslr_slide_pages(map) >> shift_delta;
+		uint64_t max_dyld_slots = vm_map_get_max_loader_aslr_slide_pages(map) >> shift_delta;
+
 		vm_map_get_max_aslr_slide_section(map, &aslr_section_offset, &aslr_section_size);
 		aslr_section_offset = (random() % aslr_section_offset) * aslr_section_size;
 
 		aslr_page_offset = random();
-		aslr_page_offset = (aslr_page_offset % (vm_map_get_max_aslr_slide_pages(map) - 1)) + 1;
-		aslr_page_offset <<= vm_map_page_shift(map);
+		aslr_page_offset = (aslr_page_offset % (max_aslr_slots - 1)) + 1;
+		aslr_page_offset <<= aslr_shift;
 
 		dyld_aslr_page_offset = random();
-		dyld_aslr_page_offset = (dyld_aslr_page_offset %
-		    (vm_map_get_max_loader_aslr_slide_pages(map) - 1)) + 1;
-		dyld_aslr_page_offset <<= vm_map_page_shift(map);
+		dyld_aslr_page_offset = (dyld_aslr_page_offset % (max_dyld_slots - 1)) + 1;
+		dyld_aslr_page_offset <<= aslr_shift;
 
 		aslr_page_offset += aslr_section_offset;
 	}
@@ -1484,7 +1493,13 @@ parse_machfile(
 				 * directly to the given slide.
 				 */
 				mach_vm_address_t max_vm_addr = binresult->max_vm_addr;
-				slide = vm_map_round_page(slide + max_vm_addr, effective_page_mask);
+				vm_map_offset_t dyld_mask = effective_page_mask;
+#if defined(__arm64__) && !__ARM_16K_PG__
+				if (result->is_64bit_addr) {
+					dyld_mask |= SIXTEENK_PAGE_MASK;
+				}
+#endif
+				slide = vm_map_round_page(slide + max_vm_addr, dyld_mask);
 			}
 		}
 
@@ -3654,9 +3669,18 @@ load_rosetta(
 	}
 
 	if (!(imgp->ip_flags & IMGPF_DISABLE_ASLR)) {
+		int aslr_shift = vm_map_page_shift(map);
+#if defined(__arm64__) && !__ARM_16K_PG__
+		if (aslr_shift < SIXTEENK_PAGE_SHIFT) {
+			aslr_shift = SIXTEENK_PAGE_SHIFT;
+		}
+#endif
+		uint64_t shift_delta = (uint64_t)(aslr_shift - vm_map_page_shift(map));
+		uint64_t max_loader_slots = vm_map_get_max_loader_aslr_slide_pages(map) >> shift_delta;
+
 		slide = random();
-		slide = (slide % (vm_map_get_max_loader_aslr_slide_pages(map) - 1)) + 1;
-		slide <<= vm_map_page_shift(map);
+		slide = (slide % (max_loader_slots - 1)) + 1;
+		slide <<= aslr_shift;
 	}
 
 	if (imgp->ip_origcputype == CPU_TYPE_X86_64) {
@@ -3664,6 +3688,9 @@ load_rosetta(
 	}
 
 	rosetta_size = round_page(myresult->max_vm_addr - myresult->min_vm_addr);
+#if defined(__arm64__) && !__ARM_16K_PG__
+	rosetta_size = vm_map_round_page(rosetta_size, SIXTEENK_PAGE_MASK);
+#endif
 	rosetta_load_addr = shared_cache_base - rosetta_size - slide;
 
 	*myresult = load_result_null;
