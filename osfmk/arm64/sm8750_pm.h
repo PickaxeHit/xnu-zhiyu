@@ -83,6 +83,9 @@ int sm8750_restart_started(void);
 /* k27 0069: erhai-psci-halt, PE_halt_restart through PSCI; machdep.erhai_psci_halt (get 0/1; set 0 done, -1/-2/-3 refused). */
 int erhai_psci_halt_get(void);
 int erhai_psci_halt_set(int on);
+/* Serialized SPMI EE0 PMIC SDAM read/write helpers (defined in machine_routines.c). */
+int sm8750_sdam_read8(uint16_t ppid, uint8_t reg, uint8_t *val);
+int sm8750_sdam_write8(uint16_t ppid, uint8_t reg, uint8_t val);
 __END_DECLS
 
 #define SM8750_WAKE_NONE         0
