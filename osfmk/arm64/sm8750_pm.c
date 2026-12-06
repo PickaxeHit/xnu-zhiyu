@@ -59,6 +59,7 @@
 #include <arm64/sm8750_pm.h>
 #include <arm64/sm8750_pm_policy.h>
 #include <arm64/sm8750_s2idle_policy.h>   /* k27 0064 */
+#include <arm64/sm8750_pm_blockers.h>
 
 #if defined(XNU_VM_GUEST)
 
@@ -175,6 +176,21 @@ static int64_t sm8750_psci_version = -1, sm8750_psci_suspend_features = -1, sm87
 #define SM8750_APPS_RSC_DRV2     0x16520000ULL
 
 static volatile uint32_t *sm8750_rpmh_stats;
+static const volatile uint32_t *sm8750_smem;
+
+static inline void
+sm8750_append_fmt(size_t *pos, size_t len, int rc)
+{
+	if (rc <= 0 || len == 0) {
+		return;
+	}
+	const size_t add = (size_t)rc;
+	if (*pos + add < len) {
+		*pos += add;
+	} else {
+		*pos = len - 1;
+	}
+}
 
 static uint64_t
 sm8750_rd64(volatile uint32_t *p)
@@ -212,6 +228,42 @@ sm8750_rpmh_line(char *buf, size_t len)
 }
 
 /*
+ * SMEM subsystem sleep stats (Linux drivers/soc/qcom/qcom_stats.c and drivers/soc/qcom/smem.c):
+ * prints each present subsystem as "<name> <count>/<sec>.<ms>s[*]", where "*" marks a subsystem
+ * currently in sleep (last_entered_at > last_exited_at, accumulated adjusted by now - entered).
+ */
+static size_t
+sm8750_smem_sleep_line(char *buf, size_t len)
+{
+	if (sm8750_smem == NULL) {
+		size_t n = 0;
+		sm8750_append_fmt(&n, len, snprintf(buf, len, "not mapped"));
+		return n;
+	}
+	const uint64_t now = sm8750_counter();
+	size_t n = 0;
+	unsigned shown = 0;
+	for (size_t i = 0; i < SM8750_SMEM_SUBSYS_COUNT; i++) {
+		const struct sm8750_smem_subsys_desc *d = &sm8750_smem_subsystems[i];
+		struct sm8750_smem_sleep_stat st;
+		if (!sm8750_smem_read_sleep_stat(sm8750_smem, SM8750_SMEM_SIZE, d->pid, d->item, now, &st)) {
+			continue;
+		}
+		const uint64_t ms = st.accumulated / 19200ULL;
+		sm8750_append_fmt(&n, len, snprintf(buf + n, len > n ? len - n : 0, "%s%s %u/%llu.%03llus%s",
+		    shown ? " " : "", d->name, st.count, ms / 1000ULL, ms % 1000ULL, st.in_sleep ? "*" : ""));
+		shown++;
+	}
+	if (shown == 0) {
+		struct sm8750_smem_part gpart;
+		const bool has_toc = sm8750_smem_find_partition(sm8750_smem, SM8750_SMEM_SIZE,
+		    SM8750_SMEM_GLOBAL_HOST, SM8750_SMEM_GLOBAL_HOST, &gpart);
+		sm8750_append_fmt(&n, len, snprintf(buf, len, "%s", has_toc ? "none" : "no-toc"));
+	}
+	return n;
+}
+
+/*
  * The LLCC island check, before any ss3. Ubuntu on this tablet found that with the island slice's ways only as bonus ways (the
  * upstream SM8750 table), every system sleep that reached CX collapse reset the SoC (PS_HOLD), and that reserving them (the
  * downstream table) cured it (UniXNU-piano docs/ubuntu-history/kernel.md §2.2; the facts of its llcc-qcom change, GPL, read
@@ -226,19 +278,112 @@ sm8750_rpmh_line(char *buf, size_t len)
 static int sm8750_llcc_island = -1;   /* -1 not read, 0 not reserved, 1 reserved */
 static uint32_t sm8750_llcc_res, sm8750_llcc_bonus;
 static uint32_t sm8750_llcc_override;  /* sm8750-llcc-island-ok=1: ss3 even so (an experiment that may reset the SoC) */
+static uint32_t sm8750_llcc_early = 1; /* pre-ADSP SCID 12 reservation at EARLY_BOOT; sm8750-llcc-early=0 skips it */
+static bool sm8750_llcc_early_programmed;
 static volatile uint32_t *sm8750_llcc_trp;   /* k27 0064: the TRP_ATTR page, kept for the readings at each decision */
+
+/*
+ * Pre-ADSP LLCC ISLAND1 (SCID 12) reservation at EARLY_BOOT (unless sm8750-llcc-early=0), before any
+ * kext starts ADSP PAS, matching Linux CONFIG_QCOM_LLCC=y probe order (drivers/soc/qcom/llcc-qcom.c
+ * sm8750_data / _qcom_llcc_cfg_program_v6, arch/arm64/boot/dts/qcom/sm8750.dtsi).
+ */
+static void
+sm8750_llcc_early_program(volatile uint32_t *trp)
+{
+	const volatile uint32_t *hw_page = (const volatile uint32_t *)ml_io_map_with_prot(
+	    SM8750_LLCC_BCAST_OR_PA + SM8750_LLCC_V6_HW_INFO_OFF, 0x1000, VM_PROT_READ);
+	const volatile uint32_t *stat_page = (const volatile uint32_t *)ml_io_map_with_prot(
+	    SM8750_LLCC_BCAST_OR_PA + (SM8750_LLCC_ISLAND1_STAT & ~0xfffu), 0x1000, VM_PROT_READ);
+	const volatile uint32_t *bank0_page = (const volatile uint32_t *)ml_io_map_with_prot(
+	    SM8750_LLCC_BANK0_PA + (SM8750_LLCC_V6_STATUS0_OFF & ~0xfffu), 0x1000, VM_PROT_READ);
+	const volatile uint32_t *and_trp = (const volatile uint32_t *)ml_io_map_with_prot(
+	    SM8750_LLCC_BCAST_AND_PA + SM8750_LLCC_TRP_ATTR, 0x1000, VM_PROT_READ);
+	if (hw_page == NULL || stat_page == NULL || bank0_page == NULL || and_trp == NULL) {
+		printf("sm8750-pm: LLCC ISLAND1 (SCID 12) sm8750-llcc-early=1: auxiliary windows failed to map; nothing written\n");
+		return;
+	}
+	const uint32_t attr_base = (SM8750_LLCC_ISLAND1 * 64u) / 4u;
+	const uint32_t hw_info = hw_page[0];
+	const uint32_t status0 = bank0_page[(SM8750_LLCC_V6_STATUS0_OFF & 0xfffu) / 4u];
+	const uint32_t trp_stat = stat_page[(SM8750_LLCC_ISLAND1_STAT & 0xfffu) / 4u];
+	const uint32_t or_attr0 = trp[attr_base + 0u];
+	const uint32_t or_attr1 = trp[attr_base + 2u];
+	const uint32_t or_attr2 = trp[attr_base + 4u];
+	const uint32_t or_attr3 = trp[attr_base + 5u];
+	const uint32_t and_attr0 = and_trp[attr_base + 0u];
+	const struct sm8750_llcc_plan plan = sm8750_llcc_plan_island1(
+	    hw_info, status0, trp_stat, or_attr0, and_attr0, or_attr1, or_attr2, or_attr3);
+	printf("sm8750-pm: LLCC ISLAND1 (SCID 12) sm8750-llcc-early=1: pre-ADSP hw-info %#x, status0 %#x (%u banks), "
+	    "trp_status %#x, ATTR0 %#x (AND %#x), ATTR1 %#x, ATTR2 %#x, ATTR3 %#x\n",
+	    hw_info, status0, plan.banks, trp_stat, or_attr0, and_attr0, or_attr1, or_attr2, or_attr3);
+	if (plan.status == SM8750_LLCC_PLAN_ALREADY_RESERVED) {
+		printf("sm8750-pm: LLCC ISLAND1 (SCID 12) sm8750-llcc-early=1: already reserved on all banks; nothing written\n");
+		return;
+	}
+	if (plan.status != SM8750_LLCC_PLAN_PROGRAM) {
+		const char *why = plan.status == SM8750_LLCC_PLAN_ACTIVE ? "SCID 12 active" :
+		    plan.status == SM8750_LLCC_PLAN_BAD_BANKS ? "invalid bank count" : "LLCC v6 not accessible";
+		printf("sm8750-pm: LLCC ISLAND1 (SCID 12) sm8750-llcc-early=1: refused (%s); nothing written\n", why);
+		return;
+	}
+	trp[attr_base + 0u] = plan.attr0_want;
+	__builtin_arm_dsb(DSB_SY);
+	trp[attr_base + 2u] = plan.attr1_want;
+	__builtin_arm_dsb(DSB_SY);
+	if (plan.write_attr2) {
+		trp[attr_base + 4u] = plan.attr2_want;
+		__builtin_arm_dsb(DSB_SY);
+	}
+	if (plan.write_attr3) {
+		trp[attr_base + 5u] = plan.attr3_want;
+		__builtin_arm_dsb(DSB_SY);
+	}
+	const uint32_t rb_or0 = trp[attr_base + 0u];
+	const uint32_t rb_and0 = and_trp[attr_base + 0u];
+	const uint32_t rb_or1 = trp[attr_base + 2u];
+	const uint32_t rb_or2 = trp[attr_base + 4u];
+	const uint32_t rb_or3 = trp[attr_base + 5u];
+	if (sm8750_llcc_verify_island1(&plan, rb_or0, rb_and0, rb_or1, rb_or2, rb_or3)) {
+		sm8750_llcc_early_programmed = true;
+		printf("sm8750-pm: LLCC ISLAND1 (SCID 12) sm8750-llcc-early=1: programmed and verified: "
+		    "ATTR0 %#x (AND %#x), ATTR1 %#x, ATTR2 %#x, ATTR3 %#x\n",
+		    rb_or0, rb_and0, rb_or1, rb_or2, rb_or3);
+		return;
+	}
+	printf("sm8750-pm: LLCC ISLAND1 (SCID 12) sm8750-llcc-early=1: readback mismatch "
+	    "(ATTR0 %#x AND %#x, ATTR1 %#x, ATTR2 %#x, ATTR3 %#x); restoring\n",
+	    rb_or0, rb_and0, rb_or1, rb_or2, rb_or3);
+	if (plan.write_attr3) {
+		trp[attr_base + 5u] = or_attr3;
+		__builtin_arm_dsb(DSB_SY);
+	}
+	if (plan.write_attr2) {
+		trp[attr_base + 4u] = or_attr2;
+		__builtin_arm_dsb(DSB_SY);
+	}
+	trp[attr_base + 2u] = or_attr1;
+	__builtin_arm_dsb(DSB_SY);
+	trp[attr_base + 0u] = or_attr0;
+	__builtin_arm_dsb(DSB_SY);
+}
 
 /* The boot reading (thread context: the first call maps the window and logs it). */
 static bool
 sm8750_llcc_island_ok(void)
 {
 	if (sm8750_llcc_island < 0) {
-		volatile uint32_t *trp = (volatile uint32_t *)ml_io_map(SM8750_LLCC_BROADCAST + SM8750_LLCC_TRP_ATTR, 0x1000);
+		PE_parse_boot_argn("sm8750-llcc-early", &sm8750_llcc_early, sizeof(sm8750_llcc_early));
+		volatile uint32_t *trp = sm8750_llcc_early == 1 ?
+		    (volatile uint32_t *)ml_io_map(SM8750_LLCC_BROADCAST + SM8750_LLCC_TRP_ATTR, 0x1000) :
+		    (volatile uint32_t *)ml_io_map_with_prot(SM8750_LLCC_BROADCAST + SM8750_LLCC_TRP_ATTR, 0x1000, VM_PROT_READ);
 		sm8750_llcc_trp = trp;
 		if (trp == NULL) {
 			sm8750_llcc_island = 0;
 			printf("sm8750-pm: the LLCC broadcast window does not map: the island slice is not known to be reserved\n");
 		} else {
+			if (sm8750_llcc_early == 1) {
+				sm8750_llcc_early_program(trp);
+			}
 			sm8750_llcc_res = trp[(SM8750_LLCC_ISLAND1 * 64) / 4];
 			sm8750_llcc_bonus = trp[(SM8750_LLCC_ISLAND1 * 64 + 8) / 4];
 			sm8750_llcc_island = sm8750_pm_llcc_island_ok(sm8750_llcc_res, sm8750_llcc_bonus);
@@ -368,10 +513,13 @@ sm8750_pm_probe(void)
 	    sm8750_psci_system_suspend, sm8750_psci_set_mode, sm8750_psci_cpu_off, sm8750_psci_stat);
 	volatile uint32_t *rsc = (volatile uint32_t *)ml_io_map(SM8750_APPS_RSC_DRV2, 0x1000);
 	sm8750_rpmh_stats = (volatile uint32_t *)ml_io_map(SM8750_RPMH_STATS, 0x1000);
-	char line[160];
+	sm8750_smem = (const volatile uint32_t *)ml_io_map_with_prot(SM8750_SMEM_PA, SM8750_SMEM_SIZE, VM_PROT_READ);
+	char line[160], smem_line[384];
 	sm8750_rpmh_line(line, sizeof(line));
 	printf("sm8750-pm: APPS RSC DRV2 id %#x, solver config %#x (hardware solver %s); RPMh sleep: %s\n", rsc ? rsc[0] : 0,
 	    rsc ? rsc[1] : 0, rsc && (rsc[1] & (1u << 24)) ? "on" : "off", line);
+	sm8750_smem_sleep_line(smem_line, sizeof(smem_line));
+	printf("sm8750-pm: sleep blockers at boot: smem %s\n", smem_line);
 }
 
 /* ---- the choice ---- */
@@ -580,6 +728,8 @@ sm8750_cpuidle_latency_release(int handle)
 
 /* ---- the report ---- */
 
+static int sm8750_sleep_visible_level(void);
+
 static size_t
 sm8750_cpuidle_line(char *buf, size_t len, unsigned cpu, bool since_last)
 {
@@ -592,6 +742,18 @@ sm8750_cpuidle_line(char *buf, size_t len, unsigned cpu, bool since_last)
 	}
 	n += (size_t)snprintf(buf + n, len > n ? len - n : 0, "cpu%u", cpu);
 	int top = sm8750_cpuidle_max > 1 ? sm8750_cpuidle_max : 1;
+	const int sleep_top = sm8750_sleep_visible_level();
+	if (sleep_top > top) {
+		top = sleep_top;
+	}
+	if (top < SM8750_IDLE_LEVELS - 1 &&
+	    (pc->entries[SM8750_IDLE_LEVELS - 1] != 0 || pc->rejected[SM8750_IDLE_LEVELS - 1] != 0 ||
+	     pc->denied[SM8750_IDLE_LEVELS - 1] != 0)) {
+		top = SM8750_IDLE_LEVELS - 1;
+	}
+	if (top >= SM8750_IDLE_LEVELS) {
+		top = SM8750_IDLE_LEVELS - 1;
+	}
 	for (int l = 0; l <= top && l < SM8750_IDLE_LEVELS; l++) {
 		uint64_t t = pc->ticks[l] - (since_last ? pc->seen_ticks[l] : 0);
 		uint64_t e = pc->entries[l] - (since_last ? pc->seen_entries[l] : 0);
@@ -654,7 +816,7 @@ sm8750_cpuidle_format(char *buf, size_t len)
 		n += sm8750_rpmh_line(buf + n, len > n ? len - n : 0);
 		n += (size_t)snprintf(buf + n, len > n ? len - n : 0, "\n");
 	}
-	if (n + 1 < len && sm8750_cpuidle_max >= 3) {   /* k27 0064 */
+	if (n + 1 < len && (sm8750_cpuidle_max >= 3 || sm8750_sleep_visible_level() >= 3)) {   /* k27 0064 */
 		n += sm8750_llcc_line(buf + n, len - n);
 		n += (size_t)snprintf(buf + n, len > n ? len - n : 0, "\n");
 	}
@@ -825,6 +987,12 @@ STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, sm8750_cpuidle_init);
 
 static bool sm8750_sleep_on;
 static uint32_t sm8750_sleep_state = 1;            /* sm8750-sleep-state: the deepest level while suspended (0 WFI .. 3 ss3) */
+
+static int
+sm8750_sleep_visible_level(void)
+{
+	return sm8750_sleep_on ? (int)sm8750_sleep_state : 0;
+}
 static uint32_t sm8750_sleep_poll_ms = 100;        /* sm8750-sleep-poll */
 static uint32_t sm8750_sleep_wake = SM8750_SRC_POWER; /* sm8750-sleep-wake */
 static uint32_t sm8750_sleep_max_s;                /* sm8750-sleep-max: wake after S s (0 never) */
@@ -1439,9 +1607,10 @@ sm8750_cancel_end(void)
 static void
 sm8750_rpmh_log(const char *when, uint32_t n)
 {
-	char line[200];
-	sm8750_rpmh_line(line, sizeof(line));
-	printf("sm8750-sleep: suspend %u %s: RPMh sleep %s\n", n, when, line);
+	char rpmh[160], smem[384];
+	sm8750_rpmh_line(rpmh, sizeof(rpmh));
+	sm8750_smem_sleep_line(smem, sizeof(smem));
+	printf("sm8750-sleep: suspend %u %s: RPMh sleep %s; smem %s\n", n, when, rpmh, smem);
 }
 
 int
@@ -1588,11 +1757,17 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
 	const uint64_t ctl = __builtin_arm_rsr64("CNTV_CTL_EL0");
 	const uint64_t abs0 = mach_absolute_time();
 	const uint64_t cnt0 = sm8750_counter();
+	const uint64_t lvl_ent0 = pc->entries[level];
+	const uint64_t lvl_den0 = pc->denied[level];
+	const uint64_t lvl_rej0 = pc->rejected[level];
 
 	/* 3. the loop */
 	bool ipi = false;
 	int reason = sm8750_s2idle_loop(&base, cdp, pc, level, cnt0, &ipi);
 	const uint64_t cnt1 = sm8750_counter();
+	const uint64_t lvl_ent = pc->entries[level] - lvl_ent0;
+	const uint64_t lvl_den = pc->denied[level] - lvl_den0;
+	const uint64_t lvl_rej = pc->rejected[level] - lvl_rej0;
 	if (reason == SM8750_WAKE_POWER_KEY) {
 		sm8750_wait_power_release(&ipi);
 	}
@@ -1641,11 +1816,15 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
 	sm8750_sleep_last_reason = reason;
 	sm8750_sleep_reasons[reason]++;
 	if (reason == SM8750_WAKE_IRQ) {
-		printf("sm8750-sleep: suspend %u: woke after %llu.%03llu s by interrupt %u; %llu polls, %llu IPIs, %llu spurious\n", n,
-		    ms / 1000, ms % 1000, sm8750_sleep_last_irq, sm8750_sleep_last_polls, sm8750_sleep_last_ipis, sm8750_sleep_last_spurious);
+		printf("sm8750-sleep: suspend %u: woke after %llu.%03llu s by interrupt %u; %llu polls, %llu IPIs, %llu spurious; "
+		    "%s +%llu (denied +%llu, rejected +%llu)\n", n, ms / 1000, ms % 1000, sm8750_sleep_last_irq,
+		    sm8750_sleep_last_polls, sm8750_sleep_last_ipis, sm8750_sleep_last_spurious,
+		    sm8750_idle_e[level].name, lvl_ent, lvl_den, lvl_rej);
 	} else {
-		printf("sm8750-sleep: suspend %u: woke after %llu.%03llu s by %s; %llu polls, %llu IPIs, %llu spurious\n", n, ms / 1000,
-		    ms % 1000, sm8750_s2idle_reason_name(reason), sm8750_sleep_last_polls, sm8750_sleep_last_ipis, sm8750_sleep_last_spurious);
+		printf("sm8750-sleep: suspend %u: woke after %llu.%03llu s by %s; %llu polls, %llu IPIs, %llu spurious; "
+		    "%s +%llu (denied +%llu, rejected +%llu)\n", n, ms / 1000, ms % 1000,
+		    sm8750_s2idle_reason_name(reason), sm8750_sleep_last_polls, sm8750_sleep_last_ipis,
+		    sm8750_sleep_last_spurious, sm8750_idle_e[level].name, lvl_ent, lvl_den, lvl_rej);
 	}
 	sm8750_rpmh_log("wake", n);
 	if (stuck != 0) {
@@ -1721,15 +1900,33 @@ sm8750_sleep_format(char *buf, size_t len)
 	}
 	if (n < len) {
 		n += sm8750_llcc_line(buf + n, len - n);
+		if (n >= len) {
+			n = len - 1;
+		}
+		if (sm8750_llcc_early_programmed && n < len) {
+			sm8750_append_fmt(&n, len, snprintf(buf + n, len - n, " [early]"));
+		}
 	}
 	if (n < len) {
-		n += (size_t)snprintf(buf + n, len - n, "; rpmh ");
+		sm8750_append_fmt(&n, len, snprintf(buf + n, len - n, "; rpmh "));
 	}
 	if (n < len) {
 		n += sm8750_rpmh_line(buf + n, len - n);
+		if (n >= len) {
+			n = len - 1;
+		}
 	}
 	if (n < len) {
-		n += (size_t)snprintf(buf + n, len - n, "\n");
+		sm8750_append_fmt(&n, len, snprintf(buf + n, len - n, "; smem "));
+	}
+	if (n < len) {
+		n += sm8750_smem_sleep_line(buf + n, len - n);
+		if (n >= len) {
+			n = len - 1;
+		}
+	}
+	if (n < len) {
+		sm8750_append_fmt(&n, len, snprintf(buf + n, len - n, "\n"));
 	}
 	return n < len ? n : len - 1;
 }

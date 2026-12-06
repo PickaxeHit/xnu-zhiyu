@@ -160,9 +160,15 @@ static int
 sysctl_sm8750_sleep SYSCTL_HANDLER_ARGS
 {
 #pragma unused(arg1, arg2, oidp)
-	char buf[512];
-	size_t n = sm8750_sleep_format(buf, sizeof(buf));
-	return SYSCTL_OUT(req, buf, n + 1);
+	const size_t len = 2048;
+	char *buf = kalloc_data(len, Z_WAITOK | Z_ZERO);
+	if (buf == NULL) {
+		return ENOMEM;
+	}
+	size_t n = sm8750_sleep_format(buf, len);
+	int error = SYSCTL_OUT(req, buf, n + 1);
+	kfree_data(buf, len);
+	return error;
 }
 
 SYSCTL_PROC(_machdep, OID_AUTO, sm8750_sleep,
