@@ -62,6 +62,11 @@
 #include <arm64/sm8750_s2idle_policy.h>   /* k27 0064 */
 #include <arm64/sm8750_pm_blockers.h>
 #include <arm64/sm8750_rpmh.h>
+#include <arm64/sm8750_pdc.h>
+
+extern kern_return_t armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *),
+    void *context, uint32_t *readback, uint64_t *router);
+extern kern_return_t armcpu_spi_set_enabled(uint32_t intid, bool enabled);
 
 #if defined(XNU_VM_GUEST)
 
@@ -1386,10 +1391,41 @@ static uint32_t sm8750_sleep_test_s, sm8750_sleep_test_count = 1;
 static uint32_t sm8750_gpio_hall = SM8750_GPIO_HALL, sm8750_gpio_kbd_status = SM8750_GPIO_KBD_STATUS;
 
 static volatile uint32_t *sm8750_spmi_core, *sm8750_spmi_cnfg, *sm8750_spmi_obsv;
+static volatile uint32_t *sm8750_spmi_intr, *sm8750_pon_chnl, *sm8750_rtc_alarm_chnl;
+static volatile uint8_t *sm8750_pdc_base;
+static volatile uint32_t *sm8750_pdc_spicfg;
 static uint32_t sm8750_spmi_count;
 static int sm8750_pon_apid = -1, sm8750_typec_apid = -1;
+static int sm8750_rtc_read_apid = -1, sm8750_rtc_alarm_apid = -1;
 static volatile uint32_t *erhai_hall, *sm8750_kbd_status;   /* TLMM pin pages: +0 CTL, +4 IO, +8 INTR_CFG, +0xc INTR_STATUS */
 static bool sm8750_sleep_hw_ready;
+
+/* Unified PDC wakeup state (Linux drivers/irqchip/qcom-pdc.c, spmi-pmic-arb.c, rtc-pm8xxx.c). */
+static uint32_t sm8750_pdc_version;
+static bool sm8750_pdc_ok;
+static bool sm8750_pdc_hall_attached, sm8750_pdc_spmi_attached;
+static bool sm8750_pdc_hall_armed, sm8750_pdc_pon_armed, sm8750_pdc_rtc_armed;
+static bool sm8750_pdc_hall_rising;
+static uint32_t sm8750_pdc_hall_irqs, sm8750_pdc_pon_irqs, sm8750_pdc_rtc_irqs, sm8750_pdc_foreign_spmi;
+
+static void
+sm8750_pdc_spi_handler(void *ctx __unused)
+{
+	/* Captured by sm8750_take_pending while s2idle IRQs are masked; fallback handler when unmasked. */
+}
+
+static inline uint32_t
+sm8750_pdc_rd32(uint32_t off)
+{
+	return *(const volatile uint32_t *)(const volatile void *)(sm8750_pdc_base + off);
+}
+
+static inline void
+sm8750_pdc_wr32(uint32_t off, uint32_t val)
+{
+	*(volatile uint32_t *)(volatile void *)(sm8750_pdc_base + off) = val;
+	__builtin_arm_dsb(DSB_SY);
+}
 
 static thread_t sm8750_park_thread[MAX_CPUS];
 static uint32_t sm8750_park_want;                  /* the CPUs that park for this suspend */
@@ -1479,6 +1515,126 @@ sm8750_spmi_read(int apid, uint8_t reg, uint8_t *value, unsigned n)
 	return 0;
 }
 
+static int
+sm8750_spmi_write(volatile uint32_t *chnl, uint8_t reg, const uint8_t *value, unsigned n)
+{
+	if (chnl == NULL || n == 0u || n > 8u) {
+		return -1;
+	}
+	/* Linux drivers/spmi/spmi-pmic-arb.c pmic_arb_wait_for_done */
+	(void)sm8750_spmi_done(&chnl[2], 2000);
+	uint32_t lo = 0u, hi = 0u;
+	for (unsigned b = 0u; b < n; b++) {
+		if (b < 4u) {
+			lo |= (uint32_t)value[b] << (8u * b);
+		} else {
+			hi |= (uint32_t)value[b] << (8u * (b - 4u));
+		}
+	}
+	chnl[4] = lo; /* PMIC_ARB_WDATA0 (+0x10) */
+	if (n > 4u) {
+		chnl[5] = hi; /* PMIC_ARB_WDATA1 (+0x14) */
+	}
+	__builtin_arm_dsb(DSB_SY);
+	/* PMIC_ARB_OP_EXT_WRITEL = 0 */
+	chnl[0] = ((uint32_t)reg << 4) | (n - 1u);
+	return sm8750_spmi_done(&chnl[2], 100000) ? 0 : -1;
+}
+
+static volatile uint32_t *
+sm8750_spmi_map_ee0_chnl(int apid)
+{
+	if (apid < 0 || sm8750_spmi_cnfg == NULL || (sm8750_spmi_cnfg[apid] & 7u) != 0u) {
+		return NULL;
+	}
+	return (volatile uint32_t *)ml_io_map(
+	    SM8750_SPMI_CHNLS_PA + (uint64_t)(uint32_t)apid * SM8750_SPMI_CHNL_STRIDE, 0x1000);
+}
+
+static bool
+sm8750_rtc_read_raw(uint32_t *secs_out)
+{
+	if (sm8750_rtc_read_apid < 0) {
+		return false;
+	}
+	uint8_t val[4] = { 0, 0, 0, 0 };
+	uint8_t lsb2 = 0u;
+	if (sm8750_spmi_read(sm8750_rtc_read_apid, SM8750_RTC_READ_OFF, val, 4u) != 0 ||
+	    sm8750_spmi_read(sm8750_rtc_read_apid, SM8750_RTC_READ_OFF, &lsb2, 1u) != 0) {
+		return false;
+	}
+	if (sm8750_rtc_needs_retry(val, lsb2)) {
+		if (sm8750_spmi_read(sm8750_rtc_read_apid, SM8750_RTC_READ_OFF, val, 4u) != 0) {
+			return false;
+		}
+	}
+	*secs_out = sm8750_rtc_le32(val);
+	return true;
+}
+
+static int
+sm8750_qpnpint_config_edge_rising(int apid, volatile uint32_t *chnl, uint8_t irq_bit)
+{
+	if (apid < 0 || chnl == NULL) {
+		return -1;
+	}
+	uint8_t t[3] = { 0, 0, 0 };
+	if (sm8750_spmi_read(apid, SM8750_QPNPINT_SET_TYPE, t, 3u) != 0) {
+		return -1;
+	}
+	t[0] |= irq_bit;
+	t[1] |= irq_bit;
+	t[2] &= (uint8_t)~irq_bit;
+	return sm8750_spmi_write(chnl, SM8750_QPNPINT_SET_TYPE, t, 3u);
+}
+
+static void
+sm8750_qpnpint_unmask(int apid, volatile uint32_t *chnl, uint8_t irq_bit)
+{
+	if (apid < 0 || chnl == NULL) {
+		return;
+	}
+	chnl[SM8750_SPMI_PIC_ACC_ENABLE >> 2] = SM8750_SPMI_PIC_ACC_EN_BIT;
+	chnl[SM8750_SPMI_PIC_IRQ_CLEAR >> 2] = irq_bit;
+	__builtin_arm_dsb(DSB_SY);
+	uint8_t en = 0u;
+	if (sm8750_spmi_read(apid, SM8750_QPNPINT_EN_SET, &en, 1u) != 0 || (en & irq_bit) == 0u) {
+		const uint8_t pair[2] = { irq_bit, irq_bit }; /* LATCHED_CLR then EN_SET */
+		(void)sm8750_spmi_write(chnl, SM8750_QPNPINT_LATCHED_CLR, pair, 2u);
+	} else {
+		(void)sm8750_spmi_write(chnl, SM8750_QPNPINT_LATCHED_CLR, &irq_bit, 1u);
+	}
+}
+
+static void
+sm8750_qpnpint_mask_clear(volatile uint32_t *chnl, uint8_t irq_bit)
+{
+	if (chnl == NULL) {
+		return;
+	}
+	(void)sm8750_spmi_write(chnl, SM8750_QPNPINT_EN_CLR, &irq_bit, 1u);
+	(void)sm8750_spmi_write(chnl, SM8750_QPNPINT_LATCHED_CLR, &irq_bit, 1u);
+	chnl[SM8750_SPMI_PIC_IRQ_CLEAR >> 2] = irq_bit;
+	__builtin_arm_dsb(DSB_SY);
+}
+
+static void
+sm8750_pdc_set_spi_level(uint32_t intid, bool level)
+{
+	uint32_t off = 0u, mask = 0u;
+	if (sm8750_pdc_spicfg == NULL || !sm8750_pdc_spi_cfg_pos(intid, &off, &mask)) {
+		return;
+	}
+	uint32_t v = sm8750_pdc_spicfg[off >> 2];
+	if (level) {
+		v |= mask;
+	} else {
+		v &= ~mask;
+	}
+	sm8750_pdc_spicfg[off >> 2] = v;
+	__builtin_arm_dsb(DSB_SY);
+}
+
 /* The APID of a PPID; one owned by EE 0 wins (observer reads need no ownership). */
 static int
 sm8750_spmi_apid(uint32_t ppid)
@@ -1547,6 +1703,10 @@ sm8750_sleep_hw_setup(void)
 		if ((version >> 28) == 7 && count != 0 && count <= 1024) {
 			sm8750_spmi_count = count;
 			sm8750_pon_apid = sm8750_spmi_apid(SM8750_PON_PPID);
+			sm8750_rtc_read_apid = sm8750_spmi_apid(SM8750_PPID_RTC_READ);
+			sm8750_rtc_alarm_apid = sm8750_spmi_apid(SM8750_PPID_RTC_ALARM);
+			sm8750_pon_chnl = sm8750_spmi_map_ee0_chnl(sm8750_pon_apid);
+			sm8750_rtc_alarm_chnl = sm8750_spmi_map_ee0_chnl(sm8750_rtc_alarm_apid);
 			if (sm8750_sleep_wake & SM8750_SRC_USB) {
 				sm8750_typec_apid = sm8750_typec_find();
 			}
@@ -1556,9 +1716,160 @@ sm8750_sleep_hw_setup(void)
 	}
 	erhai_hall = (volatile uint32_t *)ml_io_map(SM8750_TLMM + (uint64_t)sm8750_gpio_hall * 0x1000ULL, 0x1000);
 	sm8750_kbd_status = (volatile uint32_t *)ml_io_map(SM8750_TLMM + (uint64_t)sm8750_gpio_kbd_status * 0x1000ULL, 0x1000);
-	printf("sm8750-sleep: wake sources: power key and volume-down PON APID %d, cover gpio%u IO %#x, keyboard gpio%u INTR_CFG %#x, "
-	    "Type-C APID %d\n", sm8750_pon_apid, sm8750_gpio_hall, erhai_hall ? erhai_hall[1] : 0, sm8750_gpio_kbd_status,
-	    sm8750_kbd_status ? sm8750_kbd_status[2] : 0, sm8750_typec_apid);
+	sm8750_pdc_base = (volatile uint8_t *)ml_io_map(SM8750_PDC_BASE_PA, SM8750_PDC_SIZE);
+	sm8750_pdc_spicfg = (volatile uint32_t *)ml_io_map(SM8750_PDC_SPI_CFG_PAGE_PA, 0x1000);
+	sm8750_spmi_intr = (volatile uint32_t *)ml_io_map(SM8750_SPMI_INTR_PA, 0x1000);
+	if (sm8750_pdc_base != NULL) {
+		sm8750_pdc_version = sm8750_pdc_rd32(SM8750_PDC_VERSION_REG);
+		sm8750_pdc_ok = sm8750_pdc_version != 0xffffffffu && sm8750_pdc_version >= SM8750_PDC_MIN_VERSION &&
+		    sm8750_pdc_spicfg != NULL;
+	}
+	if (sm8750_pdc_ok) {
+		uint32_t hall_pin = sm8750_tlmm_gpio_to_pdc_pin(sm8750_gpio_hall);
+		if (hall_pin != 0u && sm8750_pdc_pin_to_intid(hall_pin) == SM8750_PDC_HALL_INTID && erhai_hall != NULL) {
+			if (armcpu_spi_attach(SM8750_PDC_HALL_INTID, true, sm8750_pdc_spi_handler, NULL, NULL, NULL) == KERN_SUCCESS) {
+				(void)armcpu_spi_set_enabled(SM8750_PDC_HALL_INTID, false);
+				sm8750_pdc_hall_attached = true;
+			}
+		}
+		if (sm8750_spmi_intr != NULL && sm8750_pdc_pin_to_intid(SM8750_PDC_SPMI_PIN) == SM8750_PDC_SPMI_INTID) {
+			if (armcpu_spi_attach(SM8750_PDC_SPMI_INTID, false, sm8750_pdc_spi_handler, NULL, NULL, NULL) == KERN_SUCCESS) {
+				(void)armcpu_spi_set_enabled(SM8750_PDC_SPMI_INTID, false);
+				sm8750_pdc_spmi_attached = true;
+			}
+		}
+	}
+	printf("sm8750-sleep: wake sources: PON APID %d (ee0 %d), RTC r/a APID %d/%d (ee0 %d), cover gpio%u IO %#x, "
+	    "keyboard gpio%u INTR_CFG %#x, Type-C APID %d, PDC v%#x (%s, spi hall:%d spmi:%d)\n",
+	    sm8750_pon_apid, sm8750_pon_chnl != NULL ? 1 : 0, sm8750_rtc_read_apid, sm8750_rtc_alarm_apid,
+	    sm8750_rtc_alarm_chnl != NULL ? 1 : 0, sm8750_gpio_hall, erhai_hall ? erhai_hall[1] : 0,
+	    sm8750_gpio_kbd_status, sm8750_kbd_status ? sm8750_kbd_status[2] : 0, sm8750_typec_apid,
+	    sm8750_pdc_version, sm8750_pdc_ok ? "v3.2+" : "refused",
+	    sm8750_pdc_hall_attached ? 1 : 0, sm8750_pdc_spmi_attached ? 1 : 0);
+}
+
+static void
+sm8750_pdc_arm_s2idle(const struct sm8750_pm_wake *b)
+{
+	sm8750_pdc_hall_armed = false;
+	sm8750_pdc_pon_armed = false;
+	sm8750_pdc_rtc_armed = false;
+	if (!sm8750_pdc_ok) {
+		return;
+	}
+	if ((b->src & SM8750_SRC_LID) != 0u && sm8750_pdc_hall_attached && erhai_hall != NULL) {
+		sm8750_pdc_hall_rising = true; /* sm8750_pm_wake_arm keeps SM8750_SRC_LID only when closed (0). */
+		uint32_t cfg = erhai_hall[SM8750_TLMM_INTR_CFG_OFF >> 2];
+		erhai_hall[SM8750_TLMM_INTR_CFG_OFF >> 2] = sm8750_tlmm_intr_cfg_arm(cfg, sm8750_pdc_hall_rising);
+		erhai_hall[SM8750_TLMM_INTR_STS_OFF >> 2] = 1u;
+		__builtin_arm_dsb(DSB_SY);
+		uint32_t pin = sm8750_tlmm_gpio_to_pdc_pin(sm8750_gpio_hall);
+		uint32_t pcfg = sm8750_pdc_rd32(SM8750_PDC_IRQ_CFG_BASE + 4u * pin);
+		sm8750_pdc_wr32(SM8750_PDC_IRQ_CFG_BASE + 4u * pin,
+		    sm8750_pdc_irq_cfg_arm(pcfg, SM8750_PDC_EDGE_RISING, true));
+		sm8750_pdc_set_spi_level(SM8750_PDC_HALL_INTID, false);
+		if (armcpu_spi_set_enabled(SM8750_PDC_HALL_INTID, true) == KERN_SUCCESS) {
+			sm8750_pdc_hall_armed = true;
+		}
+	}
+	if (sm8750_pdc_spmi_attached) {
+		if ((b->src & SM8750_SRC_POWER) != 0u && sm8750_pon_chnl != NULL &&
+		    sm8750_qpnpint_config_edge_rising(sm8750_pon_apid, sm8750_pon_chnl, SM8750_PON_PWRKEY_IRQ_BIT) == 0) {
+			sm8750_qpnpint_unmask(sm8750_pon_apid, sm8750_pon_chnl, SM8750_PON_PWRKEY_IRQ_BIT);
+			sm8750_pdc_pon_armed = true;
+		}
+		if (sm8750_sleep_max_s != 0u && sm8750_rtc_alarm_chnl != NULL && sm8750_rtc_read_apid >= 0) {
+			uint32_t now_s = 0u;
+			if (sm8750_rtc_read_raw(&now_s) &&
+			    sm8750_qpnpint_config_edge_rising(sm8750_rtc_alarm_apid, sm8750_rtc_alarm_chnl,
+			    SM8750_RTC_ALARM_IRQ_BIT) == 0) {
+				uint32_t target_s = now_s + sm8750_sleep_max_s;
+				const uint8_t target_le[4] = {
+					(uint8_t)(target_s & 0xffu),
+					(uint8_t)((target_s >> 8) & 0xffu),
+					(uint8_t)((target_s >> 16) & 0xffu),
+					(uint8_t)((target_s >> 24) & 0xffu),
+				};
+				uint8_t ctrl = 0u, ctrl2 = 0u;
+				if (sm8750_spmi_read(sm8750_rtc_alarm_apid, SM8750_RTC_ALARM_CTRL_OFF, &ctrl, 1u) == 0 &&
+				    sm8750_spmi_read(sm8750_rtc_alarm_apid, SM8750_RTC_ALARM_CTRL2_OFF, &ctrl2, 1u) == 0 &&
+				    sm8750_spmi_write(sm8750_rtc_alarm_chnl, SM8750_RTC_ALARM_RW_OFF, target_le, 4u) == 0) {
+					ctrl2 &= (uint8_t)~SM8750_RTC_ALARM_CLR_BIT;
+					ctrl |= SM8750_RTC_ALARM_EN_BIT;
+					(void)sm8750_spmi_write(sm8750_rtc_alarm_chnl, SM8750_RTC_ALARM_CTRL2_OFF, &ctrl2, 1u);
+					if (sm8750_spmi_write(sm8750_rtc_alarm_chnl, SM8750_RTC_ALARM_CTRL_OFF, &ctrl, 1u) == 0) {
+						sm8750_qpnpint_unmask(sm8750_rtc_alarm_apid, sm8750_rtc_alarm_chnl,
+						    SM8750_RTC_ALARM_IRQ_BIT);
+						sm8750_pdc_rtc_armed = true;
+					}
+				}
+			}
+		}
+		if (sm8750_pdc_pon_armed || sm8750_pdc_rtc_armed) {
+			uint32_t pcfg = sm8750_pdc_rd32(SM8750_PDC_IRQ_CFG_BASE + 4u * SM8750_PDC_SPMI_PIN);
+			sm8750_pdc_wr32(SM8750_PDC_IRQ_CFG_BASE + 4u * SM8750_PDC_SPMI_PIN,
+			    sm8750_pdc_irq_cfg_arm(pcfg, SM8750_PDC_LEVEL_HIGH, false));
+			sm8750_pdc_set_spi_level(SM8750_PDC_SPMI_INTID, true);
+			if (armcpu_spi_set_enabled(SM8750_PDC_SPMI_INTID, true) != KERN_SUCCESS) {
+				sm8750_pdc_pon_armed = false;
+				sm8750_pdc_rtc_armed = false;
+			}
+		}
+	}
+}
+
+static void
+sm8750_rtc_alarm_disarm(void)
+{
+	if (sm8750_rtc_alarm_chnl == NULL || sm8750_rtc_alarm_apid < 0) {
+		return;
+	}
+	uint8_t ctrl = 0u, ctrl2 = 0u;
+	if (sm8750_spmi_read(sm8750_rtc_alarm_apid, SM8750_RTC_ALARM_CTRL_OFF, &ctrl, 1u) == 0) {
+		ctrl &= (uint8_t)~SM8750_RTC_ALARM_EN_BIT;
+		(void)sm8750_spmi_write(sm8750_rtc_alarm_chnl, SM8750_RTC_ALARM_CTRL_OFF, &ctrl, 1u);
+	}
+	if (sm8750_spmi_read(sm8750_rtc_alarm_apid, SM8750_RTC_ALARM_CTRL2_OFF, &ctrl2, 1u) == 0) {
+		ctrl2 &= (uint8_t)~SM8750_RTC_ALARM_CLR_BIT;
+		(void)sm8750_spmi_write(sm8750_rtc_alarm_chnl, SM8750_RTC_ALARM_CTRL2_OFF, &ctrl2, 1u);
+	}
+	sm8750_qpnpint_mask_clear(sm8750_rtc_alarm_chnl, SM8750_RTC_ALARM_IRQ_BIT);
+}
+
+static void
+sm8750_pdc_disarm_s2idle(void)
+{
+	if (sm8750_pdc_hall_attached) {
+		(void)armcpu_spi_set_enabled(SM8750_PDC_HALL_INTID, false);
+		uint32_t pin = sm8750_tlmm_gpio_to_pdc_pin(sm8750_gpio_hall);
+		if (sm8750_pdc_ok && pin != 0u) {
+			uint32_t pcfg = sm8750_pdc_rd32(SM8750_PDC_IRQ_CFG_BASE + 4u * pin);
+			sm8750_pdc_wr32(SM8750_PDC_IRQ_CFG_BASE + 4u * pin, sm8750_pdc_irq_cfg_disarm(pcfg, true));
+		}
+		if (erhai_hall != NULL && sm8750_pdc_hall_armed) {
+			uint32_t cfg = erhai_hall[SM8750_TLMM_INTR_CFG_OFF >> 2];
+			erhai_hall[SM8750_TLMM_INTR_CFG_OFF >> 2] = sm8750_tlmm_intr_cfg_disarm(cfg);
+			erhai_hall[SM8750_TLMM_INTR_STS_OFF >> 2] = 1u;
+			__builtin_arm_dsb(DSB_SY);
+		}
+	}
+	if (sm8750_pdc_spmi_attached) {
+		(void)armcpu_spi_set_enabled(SM8750_PDC_SPMI_INTID, false);
+		if (sm8750_pdc_ok) {
+			uint32_t pcfg = sm8750_pdc_rd32(SM8750_PDC_IRQ_CFG_BASE + 4u * SM8750_PDC_SPMI_PIN);
+			sm8750_pdc_wr32(SM8750_PDC_IRQ_CFG_BASE + 4u * SM8750_PDC_SPMI_PIN,
+			    sm8750_pdc_irq_cfg_disarm(pcfg, false));
+		}
+		if (sm8750_pdc_pon_armed) {
+			sm8750_qpnpint_mask_clear(sm8750_pon_chnl, SM8750_PON_PWRKEY_IRQ_BIT);
+		}
+		if (sm8750_pdc_rtc_armed) {
+			sm8750_rtc_alarm_disarm();
+		}
+	}
+	sm8750_pdc_hall_armed = false;
+	sm8750_pdc_pon_armed = false;
+	sm8750_pdc_rtc_armed = false;
 }
 
 /* What the sources read before the suspend (thread context, interrupts on): an edge from there wakes. */
@@ -1573,15 +1884,17 @@ sm8750_wake_baseline(struct sm8750_pm_wake *b)
 	    usb_ok, misc);
 }
 
-/* One look at the armed sources, interrupts masked (only those are read): a SM8750_WAKE_* reason, or 0. */
+/* One look at the armed sources, interrupts masked (only those not armed in PDC are polled): a SM8750_WAKE_* reason, or 0. */
 static int
 sm8750_wake_poll(struct sm8750_pm_wake *b)
 {
 	uint8_t pon = 0, misc = 0;
-	bool pon_ok = (b->src & (SM8750_SRC_POWER | SM8750_SRC_VOLUME_DOWN)) &&
-	    sm8750_spmi_read(sm8750_pon_apid, SM8750_PON_RT_STS, &pon, 1) == 0;
+	bool poll_pon = ((b->src & SM8750_SRC_POWER) != 0u && !sm8750_pdc_pon_armed) ||
+	    (b->src & SM8750_SRC_VOLUME_DOWN) != 0u;
+	bool pon_ok = poll_pon && sm8750_spmi_read(sm8750_pon_apid, SM8750_PON_RT_STS, &pon, 1) == 0;
 	bool usb_ok = (b->src & SM8750_SRC_USB) && sm8750_spmi_read(sm8750_typec_apid, 0x0b, &misc, 1) == 0;
-	return sm8750_pm_wake_check(b, pon_ok, pon, (b->src & SM8750_SRC_LID) ? erhai_hall[1] : 0,
+	return sm8750_pm_wake_check(b, pon_ok, pon,
+	    ((b->src & SM8750_SRC_LID) && !sm8750_pdc_hall_armed) ? erhai_hall[1] : 0u,
 	    (b->src & SM8750_SRC_KEYBOARD) ? sm8750_kbd_status[3] : 0, usb_ok, misc);
 }
 
@@ -1808,7 +2121,9 @@ static uint32_t
 sm8750_take_pending(bool *ipi)
 {
 	uint32_t id = (uint32_t)(__builtin_arm_rsr64(ICC_HPPIR1_EL1) & 0xffffff);
-	if (id >= 1020 || (id != SM8750_INTID_VTIMER && !sm8750_intid_ipi(id))) {
+	const bool pdc_spi = (id == SM8750_PDC_HALL_INTID && sm8750_pdc_hall_armed) ||
+	    (id == SM8750_PDC_SPMI_INTID && (sm8750_pdc_pon_armed || sm8750_pdc_rtc_armed));
+	if (id >= 1020 || (id != SM8750_INTID_VTIMER && !sm8750_intid_ipi(id) && !pdc_spi)) {
 		return id;
 	}
 	id = (uint32_t)(__builtin_arm_rsr64(ICC_IAR1_EL1) & 0xffffff);
@@ -1819,8 +2134,11 @@ sm8750_take_pending(bool *ipi)
 		__builtin_arm_wsr64("CNTV_CTL_EL0", CNTV_CTL_EL0_ENABLE | CNTV_CTL_EL0_IMASKED);
 		__builtin_arm_isb(ISB_SY);
 	}
-	__builtin_arm_wsr64(ICC_EOIR1_EL1, id);
-	__builtin_arm_isb(ISB_SY);
+	if (id != SM8750_PDC_SPMI_INTID) {
+		/* SPMI (level) is EOI'd only after owned latches clear or the line is disabled. */
+		__builtin_arm_wsr64(ICC_EOIR1_EL1, id);
+		__builtin_arm_isb(ISB_SY);
+	}
 	if (sm8750_intid_ipi(id)) {
 		*ipi = true;
 	}
@@ -1829,13 +2147,84 @@ sm8750_take_pending(bool *ipi)
 }
 
 static int
+sm8750_handle_hall_irq(void)
+{
+	sm8750_pdc_hall_irqs++;
+	if (erhai_hall != NULL) {
+		erhai_hall[SM8750_TLMM_INTR_STS_OFF >> 2] = 1u;
+		__builtin_arm_dsb(DSB_SY);
+	}
+	uint32_t pin = sm8750_tlmm_gpio_to_pdc_pin(sm8750_gpio_hall);
+	if (sm8750_pdc_ok && pin != 0u) {
+		uint32_t pcfg = sm8750_pdc_rd32(SM8750_PDC_IRQ_CFG_BASE + 4u * pin);
+		sm8750_pdc_wr32(SM8750_PDC_IRQ_CFG_BASE + 4u * pin,
+		    sm8750_pdc_irq_cfg_arm(pcfg, SM8750_PDC_EDGE_RISING, true));
+	}
+	/* Hall switch contact bounce filter (drivers/input/keyboard/gpio_keys.c: 5 ms debounce). */
+	delay(ERHAI_HALL_DEBOUNCE_US);
+	if (erhai_hall != NULL && (erhai_hall[1] & 1u) != 0u) {
+		return SM8750_WAKE_LID;
+	}
+	return 0;
+}
+
+static int
+sm8750_handle_spmi_irq(void)
+{
+	uint32_t words[SM8750_SPMI_MAX_WORDS];
+	uint32_t nwords = (sm8750_spmi_count + 31u) / 32u;
+	if (nwords > SM8750_SPMI_MAX_WORDS) {
+		nwords = SM8750_SPMI_MAX_WORDS;
+	}
+	for (uint32_t i = 0u; i < nwords; i++) {
+		words[i] = sm8750_spmi_intr != NULL ? sm8750_spmi_intr[i] : 0u;
+	}
+	uint32_t rtc_sts = sm8750_rtc_alarm_chnl != NULL ?
+	    sm8750_rtc_alarm_chnl[SM8750_SPMI_PIC_IRQ_STATUS >> 2] : 0u;
+	uint32_t pon_sts = sm8750_pon_chnl != NULL ?
+	    sm8750_pon_chnl[SM8750_SPMI_PIC_IRQ_STATUS >> 2] : 0u;
+	bool rtc_hit = false, pon_hit = false, foreign = false;
+	sm8750_spmi_dispatch_owned(words, nwords,
+	    sm8750_pdc_rtc_armed ? sm8750_rtc_alarm_apid : -1, rtc_sts,
+	    sm8750_pdc_pon_armed ? sm8750_pon_apid : -1, pon_sts,
+	    &rtc_hit, &pon_hit, &foreign);
+	if (rtc_hit) {
+		sm8750_pdc_rtc_irqs++;
+		sm8750_rtc_alarm_disarm();
+		__builtin_arm_wsr64(ICC_EOIR1_EL1, SM8750_PDC_SPMI_INTID);
+		__builtin_arm_isb(ISB_SY);
+		return SM8750_WAKE_TIMER;
+	}
+	if (pon_hit) {
+		sm8750_pdc_pon_irqs++;
+		sm8750_qpnpint_mask_clear(sm8750_pon_chnl, SM8750_PON_PWRKEY_IRQ_BIT);
+		__builtin_arm_wsr64(ICC_EOIR1_EL1, SM8750_PDC_SPMI_INTID);
+		__builtin_arm_isb(ISB_SY);
+		return SM8750_WAKE_POWER_KEY;
+	}
+	/* Foreign SPMI APID: never clear or misattribute; disable our line before EOI to prevent a level storm. */
+	sm8750_pdc_foreign_spmi++;
+	(void)armcpu_spi_set_enabled(SM8750_PDC_SPMI_INTID, false);
+	__builtin_arm_wsr64(ICC_EOIR1_EL1, SM8750_PDC_SPMI_INTID);
+	__builtin_arm_isb(ISB_SY);
+	(void)foreign;
+	return SM8750_WAKE_IRQ;
+}
+
+static int
 sm8750_s2idle_loop(struct sm8750_pm_wake *b, cpu_data_t *cdp, struct sm8750_idle_cpu *pc, int level, uint64_t start, bool *ipi)
 {
 	const uint64_t frq = __builtin_arm_rsr64("CNTFRQ_EL0");
 	const uint64_t poll = frq / 1000 * sm8750_sleep_poll_ms;
+	const uint64_t wdt_ticks = 5u * frq;
 	const uint64_t limit = (uint64_t)sm8750_sleep_max_s * frq;
 	uint64_t poll_abs = 0;
 	nanoseconds_to_absolutetime((uint64_t)sm8750_sleep_poll_ms * NSEC_PER_MSEC, &poll_abs);
+	uint64_t wdt_abs = 0;
+	nanoseconds_to_absolutetime(5u * NSEC_PER_SEC, &wdt_abs);
+	const bool need_fast_poll = (b->src & (SM8750_SRC_KEYBOARD | SM8750_SRC_USB | SM8750_SRC_VOLUME_DOWN)) != 0u ||
+	    ((b->src & SM8750_SRC_POWER) != 0u && !sm8750_pdc_pon_armed) ||
+	    ((b->src & SM8750_SRC_LID) != 0u && !sm8750_pdc_hall_armed);
 	uint64_t pinged = start;
 	sm8750_sleep_last_polls = sm8750_sleep_last_spurious = sm8750_sleep_last_ipis = 0;
 	for (;;) {
@@ -1847,14 +2236,21 @@ sm8750_s2idle_loop(struct sm8750_pm_wake *b, cpu_data_t *cdp, struct sm8750_idle
 		if (limit != 0 && now - start >= limit) {
 			return SM8750_WAKE_TIMER;
 		}
-		if (now - pinged >= 5 * frq) {
+		if (now - pinged >= wdt_ticks) {
 			sm8750_wdt_ping();
 			pinged = now;
 		}
-		sm8750_timer_in(poll);
+		uint64_t step_ticks = need_fast_poll ? poll : wdt_ticks - (now - pinged);
+		uint64_t step_abs = need_fast_poll ? poll_abs : wdt_abs;
+		if (limit != 0 && now - start + step_ticks > limit) {
+			step_ticks = limit - (now - start);
+			uint64_t rem_ns = (step_ticks * NSEC_PER_SEC) / frq;
+			nanoseconds_to_absolutetime(rem_ns ? rem_ns : 1ULL, &step_abs);
+		}
+		sm8750_timer_in(step_ticks);
 		uint32_t param = 0;
 		uint64_t abs = mach_absolute_time();
-		int l = sm8750_idle_pick(pc, cdp->cpu_number, level, abs, abs + poll_abs, &param);
+		int l = sm8750_idle_pick(pc, cdp->cpu_number, level, abs, abs + step_abs, &param);
 		(void)sm8750_idle_do(cdp, pc, l, param, sm8750_counter(), false);
 		uint32_t id = sm8750_take_pending(ipi);
 		if (id == SM8750_INTID_VTIMER) {
@@ -1863,6 +2259,17 @@ sm8750_s2idle_loop(struct sm8750_pm_wake *b, cpu_data_t *cdp, struct sm8750_idle
 			sm8750_sleep_last_spurious++;
 		} else if (sm8750_intid_ipi(id)) {
 			sm8750_sleep_last_ipis++;
+		} else if (id == SM8750_PDC_HALL_INTID && sm8750_pdc_hall_armed) {
+			int wr = sm8750_handle_hall_irq();
+			if (wr != 0) {
+				return wr;
+			}
+		} else if (id == SM8750_PDC_SPMI_INTID && (sm8750_pdc_pon_armed || sm8750_pdc_rtc_armed)) {
+			int wr = sm8750_handle_spmi_irq();
+			if (wr == SM8750_WAKE_IRQ) {
+				sm8750_sleep_last_irq = id;
+			}
+			return wr;
 		} else {
 			sm8750_sleep_last_irq = id;
 			return SM8750_WAKE_IRQ;
@@ -2135,6 +2542,7 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
 		quiesce();
 	}
 	sm8750_rpmh_flush_irqs_off();
+	sm8750_pdc_arm_s2idle(&base);
 	cpu_data_t *cdp = getCpuDatap();
 	struct sm8750_idle_cpu *pc = &sm8750_idle[boot];
 	if (!pc->ready) {
@@ -2154,6 +2562,7 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
 	const uint64_t lvl_ent = pc->entries[level] - lvl_ent0;
 	const uint64_t lvl_den = pc->denied[level] - lvl_den0;
 	const uint64_t lvl_rej = pc->rejected[level] - lvl_rej0;
+	sm8750_pdc_disarm_s2idle();
 	if (reason == SM8750_WAKE_POWER_KEY) {
 		sm8750_wait_power_release(&ipi);
 	}
@@ -2319,6 +2728,13 @@ sm8750_sleep_format(char *buf, size_t len)
 		    !sm8750_rpmh_first_logged ? "none" : sm8750_rpmh_first_ok ? "ok" : "mismatch",
 		    sm8750_rpmh_flush_count, sm8750_rpmh_last_sleep_cmds, sm8750_rpmh_last_wake_cmds,
 		    sm8750_rpmh_flush_busy, sm8750_rpmh_flush_err, sm8750_rpmh_cache.adsp_handover_done ? 1 : 0));
+	}
+	if (n < len) {
+		sm8750_append_fmt(&n, len, snprintf(buf + n, len - n,
+		    "; pdc v%#x (%s, spi hall:%d spmi:%d, irqs hall:%u pon:%u rtc:%u foreign:%u)",
+		    sm8750_pdc_version, sm8750_pdc_ok ? "v3.2+" : "off",
+		    sm8750_pdc_hall_attached ? 1 : 0, sm8750_pdc_spmi_attached ? 1 : 0,
+		    sm8750_pdc_hall_irqs, sm8750_pdc_pon_irqs, sm8750_pdc_rtc_irqs, sm8750_pdc_foreign_spmi));
 	}
 	if (n < len) {
 		sm8750_append_fmt(&n, len, snprintf(buf + n, len - n, "\n"));
