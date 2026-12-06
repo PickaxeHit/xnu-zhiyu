@@ -213,6 +213,8 @@ static struct sm8750_rpmh_cache sm8750_rpmh_cache;
 static uint32_t sm8750_rpmh_init_state; /* 0: uninit, 1: initing, 2: ready */
 static bool sm8750_rpmh_tcs_stuck[SM8750_RPMH_ACTIVE_TCS_CNT];
 static uint32_t sm8750_rpmh_tx_count;
+static uint32_t sm8750_rpmh_tx_err;
+static uint32_t sm8750_rpmh_max_waited_us;
 static uint32_t sm8750_rpmh_flush_count;
 static uint32_t sm8750_rpmh_flush_busy;
 static uint32_t sm8750_rpmh_flush_err;
@@ -225,6 +227,8 @@ static uint32_t sm8750_rpmh_first_addr;
 static uint32_t sm8750_rpmh_first_data;
 static uint32_t sm8750_rpmh_first_rb_addr;
 static uint32_t sm8750_rpmh_first_rb_data;
+static uint32_t sm8750_rpmh_first_waited_us;
+static uint32_t sm8750_rpmh_first_cmd_status;
 
 static inline uint32_t
 sm8750_rsc_rd32(uint32_t off)
@@ -349,85 +353,35 @@ sm8750_rpmh_lock_release(boolean_t istate)
 	ml_set_interrupts_enabled(istate);
 }
 
+static uint32_t
+sm8750_rpmh_io_rd32(void *ctx __unused, uint32_t off)
+{
+	return sm8750_rsc_rd32(off);
+}
+
+static void
+sm8750_rpmh_io_wr32(void *ctx __unused, uint32_t off, uint32_t val)
+{
+	sm8750_rsc_wr32(off, val);
+}
+
+static void
+sm8750_rpmh_io_delay_us(void *ctx __unused, uint32_t us)
+{
+	delay(us);
+}
+
 static kern_return_t
 sm8750_rpmh_amc_send_chunk_locked(const struct sm8750_rpmh_cmd *cmds, uint32_t chunk,
-    bool record_first, uint32_t *out_tcs, uint32_t *out_rb_addr, uint32_t *out_rb_data)
+    struct sm8750_rpmh_tx_diag *diag)
 {
-	int chosen = -1;
-	for (uint32_t t = 0; t < SM8750_RPMH_ACTIVE_TCS_CNT; t++) {
-		if (sm8750_rpmh_tcs_stuck[t]) {
-			continue;
-		}
-		uint32_t st = sm8750_rsc_rd32(sm8750_tcs_off(t, SM8750_RSC_TCS_STATUS));
-		uint32_t en = sm8750_rsc_rd32(sm8750_tcs_off(t, SM8750_RSC_TCS_CMD_ENABLE));
-		uint32_t ctrl = sm8750_rsc_rd32(sm8750_tcs_off(t, SM8750_RSC_TCS_CONTROL));
-		if ((st & 1u) != 0u && en == 0u && ctrl == 0u) {
-			chosen = (int)t;
-			break;
-		}
-	}
-	if (chosen < 0) {
-		return KERN_RESOURCE_SHORTAGE;
-	}
-	const uint32_t tcs = (uint32_t)chosen;
-	const uint32_t bit = 1u << tcs;
-	const uint32_t irq_en_off = SM8750_RPMH_TCS_OFFSET + SM8750_RSC_IRQ_ENABLE;
-	const uint32_t irq_st_off = SM8750_RPMH_TCS_OFFSET + SM8750_RSC_IRQ_STATUS;
-	const uint32_t irq_clr_off = SM8750_RPMH_TCS_OFFSET + SM8750_RSC_IRQ_CLEAR;
-	const uint32_t mask = (chunk == 32u) ? 0xFFFFFFFFu : ((1u << chunk) - 1u);
-
-	uint32_t saved_irq_en = sm8750_rsc_rd32(irq_en_off);
-	if ((sm8750_rsc_rd32(irq_st_off) & bit) != 0u) {
-		sm8750_rsc_wr32(irq_clr_off, bit);
-	}
-	/* Linux rpmh-rsc.c __tcs_buffer_write: write MSGID/ADDR/DATA/CMD_ENABLE without CMD_WAIT_FOR_CMPL. */
-	for (uint32_t c = 0; c < chunk; c++) {
-		uint32_t msgid = SM8750_RSC_CMD_MSGID_LEN | SM8750_RSC_CMD_MSGID_WRITE | SM8750_RSC_CMD_MSGID_RESP;
-		sm8750_rsc_wr32(sm8750_tcs_cmd_off(tcs, c, SM8750_RSC_TCS_CMD_MSGID), msgid);
-		sm8750_rsc_wr32(sm8750_tcs_cmd_off(tcs, c, SM8750_RSC_TCS_CMD_ADDR), cmds[c].addr);
-		sm8750_rsc_wr32(sm8750_tcs_cmd_off(tcs, c, SM8750_RSC_TCS_CMD_DATA), cmds[c].data);
-	}
-	sm8750_rsc_wr32(sm8750_tcs_off(tcs, SM8750_RSC_TCS_CMD_ENABLE), mask);
-	sm8750_rsc_wr32(irq_en_off, saved_irq_en | bit);
-
-	uint32_t ctrl = sm8750_rsc_rd32(sm8750_tcs_off(tcs, SM8750_RSC_TCS_CONTROL));
-	ctrl &= ~SM8750_RSC_TCS_AMC_TRIGGER;
-	sm8750_tcs_wr32_sync(sm8750_tcs_off(tcs, SM8750_RSC_TCS_CONTROL), ctrl);
-	ctrl &= ~SM8750_RSC_TCS_AMC_ENABLE;
-	sm8750_tcs_wr32_sync(sm8750_tcs_off(tcs, SM8750_RSC_TCS_CONTROL), ctrl);
-	sm8750_tcs_wr32_sync(sm8750_tcs_off(tcs, SM8750_RSC_TCS_CONTROL), SM8750_RSC_TCS_AMC_ENABLE);
-	sm8750_rsc_wr32(sm8750_tcs_off(tcs, SM8750_RSC_TCS_CONTROL), SM8750_RSC_TCS_AMC_ENABLE | SM8750_RSC_TCS_AMC_TRIGGER);
-
-	bool done = false;
-	/* Linux drivers/soc/qcom/rpmh.c RPMH_TIMEOUT_MS (100 ms in 10 us steps). */
-	for (uint32_t waited_us = 0; waited_us <= SM8750_RPMH_TIMEOUT_MS * 1000u; waited_us += 10u) {
-		uint32_t all = SM8750_RSC_CMD_STATUS_COMPL;
-		for (uint32_t c = 0; c < chunk; c++) {
-			all &= sm8750_rsc_rd32(sm8750_tcs_cmd_off(tcs, c, SM8750_RSC_TCS_CMD_STATUS));
-		}
-		if ((sm8750_rsc_rd32(irq_st_off) & bit) != 0u || all == SM8750_RSC_CMD_STATUS_COMPL) {
-			done = true;
-			break;
-		}
-		/* Linux drivers/soc/qcom/rpmh.c RPMH_TIMEOUT_MS (100 ms in 10 us steps) */
-		delay(10);
-	}
-	if (record_first) {
-		*out_tcs = tcs;
-		*out_rb_addr = sm8750_rsc_rd32(sm8750_tcs_cmd_off(tcs, 0u, SM8750_RSC_TCS_CMD_ADDR));
-		*out_rb_data = sm8750_rsc_rd32(sm8750_tcs_cmd_off(tcs, 0u, SM8750_RSC_TCS_CMD_DATA));
-	}
-	if (done) {
-		sm8750_rsc_wr32(sm8750_tcs_off(tcs, SM8750_RSC_TCS_CMD_ENABLE), 0u);
-		sm8750_rsc_wr32(irq_clr_off, bit);
-		uint32_t cval = sm8750_rsc_rd32(sm8750_tcs_off(tcs, SM8750_RSC_TCS_CONTROL)) & ~SM8750_RSC_TCS_AMC_TRIGGER;
-		sm8750_tcs_wr32_sync(sm8750_tcs_off(tcs, SM8750_RSC_TCS_CONTROL), cval);
-		sm8750_tcs_wr32_sync(sm8750_tcs_off(tcs, SM8750_RSC_TCS_CONTROL), 0u);
-	} else {
-		sm8750_rpmh_tcs_stuck[tcs] = true;
-	}
-	sm8750_rsc_wr32(irq_en_off, saved_irq_en);
-	return done ? KERN_SUCCESS : KERN_OPERATION_TIMED_OUT;
+	const struct sm8750_rpmh_io io = {
+		.rd32 = sm8750_rpmh_io_rd32,
+		.wr32 = sm8750_rpmh_io_wr32,
+		.delay_us = sm8750_rpmh_io_delay_us,
+		.ctx = NULL,
+	};
+	return sm8750_rpmh_amc_send_chunk(&io, sm8750_rpmh_tcs_stuck, cmds, chunk, diag);
 }
 
 kern_return_t
@@ -448,7 +402,7 @@ sm8750_rpmh_write_batch(uint32_t state, const struct sm8750_rpmh_cmd *cmds, uint
 
 	kern_return_t kr = KERN_SUCCESS;
 	bool log_first = false;
-	uint32_t first_tcs = 0u, first_rb_a = 0u, first_rb_d = 0u;
+	struct sm8750_rpmh_tx_diag first_diag = { 0 };
 	uint32_t first_a = cmds[0].addr, first_d = cmds[0].data;
 
 	if (state == SM8750_RPMH_STATE_ACTIVE) {
@@ -459,10 +413,14 @@ sm8750_rpmh_write_batch(uint32_t state, const struct sm8750_rpmh_cmd *cmds, uint
 				chunk = sm8750_rpmh_ncpt;
 			}
 			bool rec = (off == 0u && !sm8750_rpmh_first_logged);
-			kr = sm8750_rpmh_amc_send_chunk_locked(&cmds[off], chunk, rec,
-			    &first_tcs, &first_rb_a, &first_rb_d);
+			struct sm8750_rpmh_tx_diag diag = { 0 };
+			kr = sm8750_rpmh_amc_send_chunk_locked(&cmds[off], chunk, &diag);
 			if (kr != KERN_SUCCESS) {
+				sm8750_rpmh_tx_err++;
 				break;
+			}
+			if (diag.waited_us > sm8750_rpmh_max_waited_us) {
+				sm8750_rpmh_max_waited_us = diag.waited_us;
 			}
 			for (uint32_t c = 0; c < chunk; c++) {
 				(void)sm8750_rpmh_cache_update(&sm8750_rpmh_cache, SM8750_RPMH_STATE_ACTIVE,
@@ -471,12 +429,15 @@ sm8750_rpmh_write_batch(uint32_t state, const struct sm8750_rpmh_cmd *cmds, uint
 			sm8750_rpmh_tx_count += chunk;
 			if (rec) {
 				sm8750_rpmh_first_logged = true;
-				sm8750_rpmh_first_tcs = first_tcs;
+				sm8750_rpmh_first_tcs = diag.tcs;
 				sm8750_rpmh_first_addr = first_a;
 				sm8750_rpmh_first_data = first_d;
-				sm8750_rpmh_first_rb_addr = first_rb_a;
-				sm8750_rpmh_first_rb_data = first_rb_d;
-				sm8750_rpmh_first_ok = (first_rb_a == first_a && first_rb_d == first_d);
+				sm8750_rpmh_first_rb_addr = diag.rb_addr;
+				sm8750_rpmh_first_rb_data = diag.rb_data;
+				sm8750_rpmh_first_waited_us = diag.waited_us;
+				sm8750_rpmh_first_cmd_status = diag.cmd0_status;
+				sm8750_rpmh_first_ok = (diag.rb_addr == first_a && diag.rb_data == first_d);
+				first_diag = diag;
 				log_first = true;
 			}
 			off += chunk;
@@ -489,9 +450,9 @@ sm8750_rpmh_write_batch(uint32_t state, const struct sm8750_rpmh_cmd *cmds, uint
 
 	sm8750_rpmh_lock_release(istate);
 	if (log_first) {
-		printf("sm8750-rpmh: first write tcs%u addr %#x data %#x readback %#x/%#x (%s)\n",
-		    first_tcs, first_a, first_d, first_rb_a, first_rb_d,
-		    sm8750_rpmh_first_ok ? "ok" : "mismatch");
+		printf("sm8750-rpmh: first write tcs%u addr %#x data %#x readback %#x/%#x (%s) wait %u us cmd0 %#x\n",
+		    first_diag.tcs, first_a, first_d, first_diag.rb_addr, first_diag.rb_data,
+		    sm8750_rpmh_first_ok ? "ok" : "mismatch", first_diag.waited_us, first_diag.cmd0_status);
 	}
 	return kr;
 }
@@ -2777,10 +2738,12 @@ sm8750_sleep_format(char *buf, size_t len)
 	}
 	if (n < len) {
 		sm8750_append_fmt(&n, len, snprintf(buf + n, len - n,
-		    "; rpmh-tx %u (first tcs%u %#x=%#x rb %#x=%#x %s), flush %u (s:%u w:%u busy:%u err:%u), adsp %d",
-		    sm8750_rpmh_tx_count, sm8750_rpmh_first_tcs, sm8750_rpmh_first_addr, sm8750_rpmh_first_data,
+		    "; rpmh-tx %u (err:%u max-us:%u first tcs%u %#x=%#x rb %#x=%#x %s %uus cmd0:%#x), flush %u (s:%u w:%u busy:%u err:%u), adsp %d",
+		    sm8750_rpmh_tx_count, sm8750_rpmh_tx_err, sm8750_rpmh_max_waited_us,
+		    sm8750_rpmh_first_tcs, sm8750_rpmh_first_addr, sm8750_rpmh_first_data,
 		    sm8750_rpmh_first_rb_addr, sm8750_rpmh_first_rb_data,
 		    !sm8750_rpmh_first_logged ? "none" : sm8750_rpmh_first_ok ? "ok" : "mismatch",
+		    sm8750_rpmh_first_waited_us, sm8750_rpmh_first_cmd_status,
 		    sm8750_rpmh_flush_count, sm8750_rpmh_last_sleep_cmds, sm8750_rpmh_last_wake_cmds,
 		    sm8750_rpmh_flush_busy, sm8750_rpmh_flush_err, sm8750_rpmh_cache.adsp_handover_done ? 1 : 0));
 	}
