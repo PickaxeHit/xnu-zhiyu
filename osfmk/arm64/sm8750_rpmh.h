@@ -82,6 +82,18 @@ void sm8750_rpmh_adsp_handover(void);
 #define SM8750_RPMH_MAX_NCPT         16u
 #define SM8750_RPMH_SLEEP_SLOTS_MAX  (SM8750_RPMH_SLEEP_TCS_CNT * SM8750_RPMH_MAX_NCPT)
 
+/*
+ * XNU osfmk/console/serial_protos.h:113 sets SERIAL_CONS_BUF_SIZE = 256 and
+ * osfmk/console/serial_general.c:163 truncates printf() at SERIAL_CONS_BUF_SIZE - 1 (255),
+ * dropping even the trailing '\n' at byte 255. Reserve 1 byte for '\n' and 1 for NUL.
+ */
+#ifdef SERIAL_CONS_BUF_SIZE
+#define SM8750_SERIAL_CONS_BUF_SIZE ((size_t)SERIAL_CONS_BUF_SIZE)
+#else
+#define SM8750_SERIAL_CONS_BUF_SIZE 256u
+#endif
+#define SM8750_PRINTF_LINE_MAX      (SM8750_SERIAL_CONS_BUF_SIZE - 2u)
+
 /* Linux drivers/soc/qcom/rpmh-rsc.c rpmh_rsc_reg_offset_ver_3_0 */
 #define SM8750_RSC_DRV_PRNT_CHLD_CFG 0x0Cu /* relative to drv2 base */
 #define SM8750_RSC_TCS_STRIDE        672u  /* RSC_DRV_TCS_OFFSET */
@@ -150,6 +162,7 @@ struct sm8750_cmddb_header {
 
 #define SM8750_RPMH_MAX_CACHE        128u
 #define SM8750_RPMH_MAX_BCMS         96u
+#define SM8750_RPMH_MAX_NAMES        256u
 
 struct sm8750_rpmh_bcm_meta {
 	uint32_t addr;
@@ -168,11 +181,19 @@ struct sm8750_rpmh_cache_entry {
 	bool     arc_withdraw; /* true for SM8750 SLV_ARC entries */
 };
 
+struct sm8750_rpmh_name {
+	uint32_t addr;
+	uint8_t  slv_id;
+	char     name[9];
+};
+
 struct sm8750_rpmh_cache {
 	struct sm8750_rpmh_bcm_meta    bcms[SM8750_RPMH_MAX_BCMS];
 	uint32_t                      bcm_count;
 	struct sm8750_rpmh_cache_entry entries[SM8750_RPMH_MAX_CACHE];
 	uint32_t                      count;
+	struct sm8750_rpmh_name       names[SM8750_RPMH_MAX_NAMES];
+	uint32_t                      name_count;
 	bool                          dirty;
 	bool                          adsp_handover_done;
 };
@@ -248,6 +269,438 @@ sm8750_rpmh_is_sm8750_arc_name(const uint8_t id[8], bool *is_adsp_proxy)
 		}
 	}
 	return false;
+}
+
+static inline void
+sm8750_rpmh_record_name(struct sm8750_rpmh_cache *c, uint32_t addr, uint8_t slv_id, const uint8_t id[8])
+{
+	for (uint32_t i = 0; i < c->name_count; i++) {
+		if (c->names[i].addr == addr) {
+			return;
+		}
+	}
+	if (c->name_count >= SM8750_RPMH_MAX_NAMES) {
+		return;
+	}
+	struct sm8750_rpmh_name *n = &c->names[c->name_count++];
+	n->addr = addr;
+	n->slv_id = slv_id;
+	uint32_t j = 0;
+	for (; j < 8u && id[j] != 0u; j++) {
+		n->name[j] = (char)id[j];
+	}
+	n->name[j] = '\0';
+}
+
+static inline size_t
+sm8750_rpmh_cstr_len(const char *s)
+{
+	size_t n = 0u;
+	if (s == NULL) {
+		return 0u;
+	}
+	while (s[n] != '\0') {
+		n++;
+	}
+	return n;
+}
+
+static inline size_t
+sm8750_rpmh_append_str(char *out, size_t cap, size_t pos, const char *s)
+{
+	if (cap == 0u || s == NULL) {
+		return pos < cap ? pos : 0u;
+	}
+	while (*s != '\0' && pos + 1u < cap) {
+		out[pos++] = *s++;
+	}
+	out[pos] = '\0';
+	return pos;
+}
+
+static inline size_t
+sm8750_rpmh_append_u32(char *out, size_t cap, size_t pos, uint32_t val)
+{
+	char tmp[10];
+	size_t n = 0u;
+	if (val == 0u) {
+		return sm8750_rpmh_append_str(out, cap, pos, "0");
+	}
+	while (val != 0u && n < sizeof(tmp)) {
+		tmp[n++] = (char)('0' + (val % 10u));
+		val /= 10u;
+	}
+	while (n > 0u && pos + 1u < cap) {
+		out[pos++] = tmp[--n];
+	}
+	if (cap > 0u) {
+		out[pos] = '\0';
+	}
+	return pos;
+}
+
+static inline size_t
+sm8750_rpmh_append_hex(char *out, size_t cap, size_t pos, uint32_t val)
+{
+	static const char hex[] = "0123456789abcdef";
+	char tmp[11];
+	size_t n = 0u;
+	if (val == 0u) {
+		return sm8750_rpmh_append_str(out, cap, pos, "0x0");
+	}
+	while (val != 0u && n < 8u) {
+		tmp[n++] = hex[val & 0xfu];
+		val >>= 4;
+	}
+	pos = sm8750_rpmh_append_str(out, cap, pos, "0x");
+	while (n > 0u && pos + 1u < cap) {
+		out[pos++] = tmp[--n];
+	}
+	if (cap > 0u) {
+		out[pos] = '\0';
+	}
+	return pos;
+}
+
+static inline void
+sm8750_rpmh_decode_addr(const struct sm8750_rpmh_cache *c, uint32_t addr, char *out, size_t out_len)
+{
+	if (out == NULL || out_len == 0u) {
+		return;
+	}
+	out[0] = '\0';
+	for (uint32_t i = 0; i < c->name_count; i++) {
+		if (c->names[i].addr == addr) {
+			(void)sm8750_rpmh_append_str(out, out_len, 0u, c->names[i].name);
+			return;
+		}
+	}
+	if (((addr >> 16) & 0x7u) == SM8750_CMD_DB_SLV_VRM) {
+		for (uint32_t i = 0; i < c->name_count; i++) {
+			if (c->names[i].slv_id == SM8750_CMD_DB_SLV_VRM &&
+			    addr >= c->names[i].addr && (addr - c->names[i].addr) < 0x10u) {
+				size_t p = sm8750_rpmh_append_str(out, out_len, 0u, c->names[i].name);
+				p = sm8750_rpmh_append_str(out, out_len, p, "+");
+				(void)sm8750_rpmh_append_hex(out, out_len, p, addr - c->names[i].addr);
+				return;
+			}
+		}
+	}
+	(void)sm8750_rpmh_append_str(out, out_len, 0u, "?");
+}
+
+static inline void
+sm8750_rpmh_format_cmd(const struct sm8750_rpmh_cache *c, uint32_t addr, uint32_t data, char *out, size_t out_len)
+{
+	if (out == NULL || out_len == 0u) {
+		return;
+	}
+	char name[24];
+	sm8750_rpmh_decode_addr(c, addr, name, sizeof(name));
+	size_t p = sm8750_rpmh_append_str(out, out_len, 0u, name);
+	p = sm8750_rpmh_append_str(out, out_len, p, "(");
+	p = sm8750_rpmh_append_hex(out, out_len, p, addr);
+	p = sm8750_rpmh_append_str(out, out_len, p, ")=");
+	(void)sm8750_rpmh_append_hex(out, out_len, p, data);
+}
+
+struct sm8750_rpmh_tcs_slot_snap {
+	uint8_t  tcs;
+	uint8_t  cmd;
+	uint32_t addr;
+	uint32_t data;
+};
+
+struct sm8750_rpmh_cache_snap {
+	uint32_t addr;
+	uint32_t wake_val;
+	uint32_t sleep_val;
+};
+
+struct sm8750_rpmh_suspend_snap {
+	struct sm8750_rpmh_tcs_slot_snap sleep_slots[SM8750_RPMH_SLEEP_SLOTS_MAX];
+	uint32_t                        sleep_count;
+	struct sm8750_rpmh_tcs_slot_snap wake_slots[SM8750_RPMH_WAKE_TCS_CNT * SM8750_RPMH_MAX_NCPT];
+	uint32_t                        wake_count;
+	struct sm8750_rpmh_cache_snap    cache[SM8750_RPMH_MAX_CACHE];
+	uint32_t                        cache_count;
+};
+
+typedef void (*sm8750_rpmh_line_emit_fn)(void *ctx, const char *line);
+
+struct sm8750_line_packer {
+	char                    line[SM8750_PRINTF_LINE_MAX + 1u];
+	size_t                  pos;
+	bool                    has_item;
+	bool                    numbered;
+	const char             *prefix;
+	const char             *kind;
+	uint32_t                suspend_n;
+	uint32_t                total;
+	uint32_t                chunk;
+	sm8750_rpmh_line_emit_fn emit;
+	void                   *ctx;
+};
+
+static inline void
+sm8750_line_packer_start(struct sm8750_line_packer *p)
+{
+	p->pos = 0u;
+	p->has_item = false;
+	p->line[0] = '\0';
+	if (p->numbered) {
+		p->pos = sm8750_rpmh_append_str(p->line, sizeof(p->line), 0u, p->prefix);
+		p->pos = sm8750_rpmh_append_u32(p->line, sizeof(p->line), p->pos, p->suspend_n);
+		p->pos = sm8750_rpmh_append_str(p->line, sizeof(p->line), p->pos, " ");
+		p->pos = sm8750_rpmh_append_str(p->line, sizeof(p->line), p->pos, p->kind);
+		p->pos = sm8750_rpmh_append_str(p->line, sizeof(p->line), p->pos, " (");
+		p->pos = sm8750_rpmh_append_u32(p->line, sizeof(p->line), p->pos, p->total);
+		p->pos = sm8750_rpmh_append_str(p->line, sizeof(p->line), p->pos, ".");
+		p->pos = sm8750_rpmh_append_u32(p->line, sizeof(p->line), p->pos, p->chunk);
+		p->pos = sm8750_rpmh_append_str(p->line, sizeof(p->line), p->pos, "): ");
+	} else {
+		p->pos = sm8750_rpmh_append_str(p->line, sizeof(p->line), 0u, p->prefix);
+	}
+}
+
+static inline void
+sm8750_line_packer_init_fixed(struct sm8750_line_packer *p, const char *prefix,
+    sm8750_rpmh_line_emit_fn emit, void *ctx)
+{
+	p->numbered = false;
+	p->prefix = prefix;
+	p->kind = NULL;
+	p->suspend_n = 0u;
+	p->total = 0u;
+	p->chunk = 0u;
+	p->emit = emit;
+	p->ctx = ctx;
+	sm8750_line_packer_start(p);
+}
+
+static inline void
+sm8750_line_packer_init_numbered(struct sm8750_line_packer *p, const char *prefix, uint32_t suspend_n,
+    const char *kind, uint32_t total, sm8750_rpmh_line_emit_fn emit, void *ctx)
+{
+	p->numbered = true;
+	p->prefix = prefix;
+	p->kind = kind;
+	p->suspend_n = suspend_n;
+	p->total = total;
+	p->chunk = 0u;
+	p->emit = emit;
+	p->ctx = ctx;
+	sm8750_line_packer_start(p);
+}
+
+static inline void
+sm8750_line_packer_add(struct sm8750_line_packer *p, const char *item, const char *sep)
+{
+	const size_t item_len = sm8750_rpmh_cstr_len(item);
+	const size_t sep_len = (p->has_item && sep != NULL) ? sm8750_rpmh_cstr_len(sep) : 0u;
+	if (item_len == 0u || p->emit == NULL) {
+		return;
+	}
+	if (p->has_item && p->pos + sep_len + item_len > SM8750_PRINTF_LINE_MAX) {
+		p->emit(p->ctx, p->line);
+		p->chunk++;
+		sm8750_line_packer_start(p);
+	}
+	if (p->has_item && sep != NULL) {
+		p->pos = sm8750_rpmh_append_str(p->line, sizeof(p->line), p->pos, sep);
+	}
+	p->pos = sm8750_rpmh_append_str(p->line, sizeof(p->line), p->pos, item);
+	p->has_item = true;
+}
+
+static inline void
+sm8750_line_packer_finish(struct sm8750_line_packer *p)
+{
+	if (p->has_item && p->emit != NULL) {
+		p->emit(p->ctx, p->line);
+		p->has_item = false;
+	}
+}
+
+static inline void
+sm8750_rpmh_emit_tcs_group(const struct sm8750_rpmh_cache *c, uint32_t n, const char *kind,
+    const struct sm8750_rpmh_tcs_slot_snap *slots, uint32_t count,
+    sm8750_rpmh_line_emit_fn emit, void *ctx)
+{
+	if (emit == NULL) {
+		return;
+	}
+	if (count == 0u) {
+		char line[SM8750_PRINTF_LINE_MAX + 1u];
+		size_t p = sm8750_rpmh_append_str(line, sizeof(line), 0u, "sm8750-rpmh: suspend ");
+		p = sm8750_rpmh_append_u32(line, sizeof(line), p, n);
+		p = sm8750_rpmh_append_str(line, sizeof(line), p, " ");
+		p = sm8750_rpmh_append_str(line, sizeof(line), p, kind);
+		(void)sm8750_rpmh_append_str(line, sizeof(line), p, " (0): none");
+		emit(ctx, line);
+		return;
+	}
+	struct sm8750_line_packer packer;
+	sm8750_line_packer_init_numbered(&packer, "sm8750-rpmh: suspend ", n, kind, count, emit, ctx);
+	for (uint32_t i = 0u; i < count; i++) {
+		char cmd[56];
+		char item[80];
+		sm8750_rpmh_format_cmd(c, slots[i].addr, slots[i].data, cmd, sizeof(cmd));
+		size_t p = sm8750_rpmh_append_str(item, sizeof(item), 0u, "tcs");
+		p = sm8750_rpmh_append_u32(item, sizeof(item), p, slots[i].tcs);
+		p = sm8750_rpmh_append_str(item, sizeof(item), p, "[");
+		p = sm8750_rpmh_append_u32(item, sizeof(item), p, slots[i].cmd);
+		p = sm8750_rpmh_append_str(item, sizeof(item), p, "] ");
+		(void)sm8750_rpmh_append_str(item, sizeof(item), p, cmd);
+		sm8750_line_packer_add(&packer, item, ", ");
+	}
+	sm8750_line_packer_finish(&packer);
+}
+
+static inline void
+sm8750_rpmh_emit_cache_snap(const struct sm8750_rpmh_cache *c, uint32_t n,
+    const struct sm8750_rpmh_cache_snap *entries, uint32_t cache_count,
+    sm8750_rpmh_line_emit_fn emit, void *ctx)
+{
+	if (emit == NULL) {
+		return;
+	}
+	uint32_t active_cnt = 0u;
+	for (uint32_t i = 0u; i < cache_count; i++) {
+		if (entries[i].wake_val != UINT32_MAX) {
+			active_cnt++;
+		}
+	}
+	if (active_cnt == 0u) {
+		char line[SM8750_PRINTF_LINE_MAX + 1u];
+		size_t p = sm8750_rpmh_append_str(line, sizeof(line), 0u, "sm8750-rpmh: suspend ");
+		p = sm8750_rpmh_append_u32(line, sizeof(line), p, n);
+		(void)sm8750_rpmh_append_str(line, sizeof(line), p, " cache (0): none");
+		emit(ctx, line);
+		return;
+	}
+	struct sm8750_line_packer packer;
+	sm8750_line_packer_init_numbered(&packer, "sm8750-rpmh: suspend ", n, "cache", active_cnt, emit, ctx);
+	for (uint32_t i = 0u; i < cache_count; i++) {
+		const struct sm8750_rpmh_cache_snap *e = &entries[i];
+		if (e->wake_val == UINT32_MAX) {
+			continue;
+		}
+		char name[24];
+		char item[80];
+		sm8750_rpmh_decode_addr(c, e->addr, name, sizeof(name));
+		size_t p = sm8750_rpmh_append_str(item, sizeof(item), 0u, name);
+		p = sm8750_rpmh_append_str(item, sizeof(item), p, "(");
+		p = sm8750_rpmh_append_hex(item, sizeof(item), p, e->addr);
+		p = sm8750_rpmh_append_str(item, sizeof(item), p, ")=");
+		p = sm8750_rpmh_append_hex(item, sizeof(item), p, e->wake_val);
+		p = sm8750_rpmh_append_str(item, sizeof(item), p, "/");
+		if (e->sleep_val == UINT32_MAX) {
+			(void)sm8750_rpmh_append_str(item, sizeof(item), p, "-");
+		} else {
+			(void)sm8750_rpmh_append_hex(item, sizeof(item), p, e->sleep_val);
+		}
+		sm8750_line_packer_add(&packer, item, ", ");
+	}
+	sm8750_line_packer_finish(&packer);
+}
+
+static inline void
+sm8750_rpmh_format_tcs_snap(const struct sm8750_rpmh_cache *c, const struct sm8750_rpmh_suspend_snap *snap,
+    uint32_t n, sm8750_rpmh_line_emit_fn emit, void *ctx)
+{
+	if (snap == NULL || emit == NULL) {
+		return;
+	}
+	sm8750_rpmh_emit_tcs_group(c, n, "sleep-tcs", snap->sleep_slots, snap->sleep_count, emit, ctx);
+	sm8750_rpmh_emit_tcs_group(c, n, "wake-tcs", snap->wake_slots, snap->wake_count, emit, ctx);
+	sm8750_rpmh_emit_cache_snap(c, n, snap->cache, snap->cache_count, emit, ctx);
+}
+
+static inline void
+sm8750_rpmh_emit_sleep_status(uint32_t n, const char *when, const char *rpmh,
+    const char *const *smem_items, uint32_t smem_count, const char *smem_fallback,
+    sm8750_rpmh_line_emit_fn emit, void *ctx)
+{
+	if (emit == NULL) {
+		return;
+	}
+	char rpmh_line[SM8750_PRINTF_LINE_MAX + 1u];
+	size_t rp = sm8750_rpmh_append_str(rpmh_line, sizeof(rpmh_line), 0u, "sm8750-sleep: suspend ");
+	rp = sm8750_rpmh_append_u32(rpmh_line, sizeof(rpmh_line), rp, n);
+	rp = sm8750_rpmh_append_str(rpmh_line, sizeof(rpmh_line), rp, " ");
+	rp = sm8750_rpmh_append_str(rpmh_line, sizeof(rpmh_line), rp, when != NULL ? when : "");
+	rp = sm8750_rpmh_append_str(rpmh_line, sizeof(rpmh_line), rp, ": RPMh sleep ");
+	rp = sm8750_rpmh_append_str(rpmh_line, sizeof(rpmh_line), rp, rpmh != NULL ? rpmh : "");
+
+	size_t smem_len = 0u;
+	if (smem_count == 0u) {
+		smem_len = sm8750_rpmh_cstr_len(smem_fallback);
+	} else {
+		for (uint32_t i = 0u; i < smem_count; i++) {
+			smem_len += (i > 0u ? 1u : 0u) + sm8750_rpmh_cstr_len(smem_items[i]);
+		}
+	}
+	const size_t sep_len = 7u; /* "; smem " */
+	if (rp + sep_len + smem_len <= SM8750_PRINTF_LINE_MAX) {
+		char full[SM8750_PRINTF_LINE_MAX + 1u];
+		size_t fp = sm8750_rpmh_append_str(full, sizeof(full), 0u, rpmh_line);
+		fp = sm8750_rpmh_append_str(full, sizeof(full), fp, "; smem ");
+		if (smem_count == 0u) {
+			(void)sm8750_rpmh_append_str(full, sizeof(full), fp, smem_fallback);
+		} else {
+			for (uint32_t i = 0u; i < smem_count; i++) {
+				if (i > 0u) {
+					fp = sm8750_rpmh_append_str(full, sizeof(full), fp, " ");
+				}
+				fp = sm8750_rpmh_append_str(full, sizeof(full), fp, smem_items[i]);
+			}
+		}
+		emit(ctx, full);
+		return;
+	}
+	emit(ctx, rpmh_line);
+
+	char smem_prefix[80];
+	size_t sp = sm8750_rpmh_append_str(smem_prefix, sizeof(smem_prefix), 0u, "sm8750-sleep: suspend ");
+	sp = sm8750_rpmh_append_u32(smem_prefix, sizeof(smem_prefix), sp, n);
+	sp = sm8750_rpmh_append_str(smem_prefix, sizeof(smem_prefix), sp, " ");
+	sp = sm8750_rpmh_append_str(smem_prefix, sizeof(smem_prefix), sp, when != NULL ? when : "");
+	(void)sm8750_rpmh_append_str(smem_prefix, sizeof(smem_prefix), sp, " smem: ");
+
+	struct sm8750_line_packer packer;
+	sm8750_line_packer_init_fixed(&packer, smem_prefix, emit, ctx);
+	if (smem_count == 0u) {
+		sm8750_line_packer_add(&packer, smem_fallback, " ");
+	} else {
+		for (uint32_t i = 0u; i < smem_count; i++) {
+			sm8750_line_packer_add(&packer, smem_items[i], " ");
+		}
+	}
+	sm8750_line_packer_finish(&packer);
+}
+
+static inline void
+sm8750_rpmh_emit_smem_absent(const char *const *names, uint32_t count, bool smem_mapped,
+    sm8750_rpmh_line_emit_fn emit, void *ctx)
+{
+	if (emit == NULL) {
+		return;
+	}
+	if (!smem_mapped) {
+		emit(ctx, "sm8750-sleep: smem absent: not-mapped");
+		return;
+	}
+	if (count == 0u) {
+		emit(ctx, "sm8750-sleep: smem absent: none");
+		return;
+	}
+	struct sm8750_line_packer packer;
+	sm8750_line_packer_init_fixed(&packer, "sm8750-sleep: smem absent: ", emit, ctx);
+	for (uint32_t i = 0u; i < count; i++) {
+		sm8750_line_packer_add(&packer, names[i], " ");
+	}
+	sm8750_line_packer_finish(&packer);
 }
 
 static inline const struct sm8750_rpmh_bcm_meta *
@@ -374,6 +827,7 @@ sm8750_rpmh_seed_from_cmddb(struct sm8750_rpmh_cache *c, const void *blob, size_
 			}
 			const uint16_t ent_len = sm8750_cmddb_rd16(blob, e_off + 20u);
 			const uint16_t ent_offset = sm8750_cmddb_rd16(blob, e_off + 22u);
+			sm8750_rpmh_record_name(c, ent_addr, (uint8_t)slv_id, ent_id);
 			if (slv_id == SM8750_CMD_DB_SLV_BCM) {
 				uint8_t vcd = 0u;
 				/* struct bcm_db { __le32 unit; __le16 width; u8 vcd; u8 reserved; } */
@@ -466,6 +920,14 @@ sm8750_rpmh_cache_update(struct sm8750_rpmh_cache *c, uint32_t state, uint32_t a
 		e->sleep_val = stored;
 	} else {
 		e->wake_val = stored;
+		/*
+		 * Linux drivers/interconnect/qcom/bcm-voter.c keeps QCOM_ICC_BUCKET_SLEEP at 0 for
+		 * non-keepalive BCMs unless explicitly voted, so active-only BCM writes (e.g. ACV/MM1/SN4)
+		 * withdraw in SLEEP TCS and drop once cleared back to 0.
+		 */
+		if (e->slv_id == SM8750_CMD_DB_SLV_BCM && !e->keepalive && e->sleep_val == UINT32_MAX) {
+			e->sleep_val = SM8750_BCM_TCS_CMD(0u, 0u, 0u, 0u);
+		}
 	}
 	if (e->sleep_val != old_s || e->wake_val != old_w) {
 		if (e->sleep_val != UINT32_MAX && (e->wake_val != UINT32_MAX || e->arc_withdraw)) {

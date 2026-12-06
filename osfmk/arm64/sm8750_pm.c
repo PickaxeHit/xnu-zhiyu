@@ -61,8 +61,12 @@
 #include <arm64/sm8750_pm_policy.h>
 #include <arm64/sm8750_s2idle_policy.h>   /* k27 0064 */
 #include <arm64/sm8750_pm_blockers.h>
+#include <console/serial_protos.h>
 #include <arm64/sm8750_rpmh.h>
 #include <arm64/sm8750_pdc.h>
+
+_Static_assert(SM8750_PRINTF_LINE_MAX == SERIAL_CONS_BUF_SIZE - 2u,
+    "printf line limit must match XNU SERIAL_CONS_BUF_SIZE");
 
 /* drivers/nvmem/qcom-spmi-sdam.c: PMK8550 SDAM2 (0x40..0x7f); default 0x68 from boards/erhai/board.toml. */
 #define SM8750_SDAM2_PPID 0x071u
@@ -536,6 +540,60 @@ sm8750_rpmh_flush_irqs_off(void)
 	sm8750_rpmh_flush_count++;
 	sm8750_rpmh_last_sleep_cmds = plan.total_sleep_cmds;
 	sm8750_rpmh_last_wake_cmds = plan.total_wake_cmds;
+}
+
+static struct sm8750_rpmh_suspend_snap sm8750_rpmh_snap;
+static bool sm8750_smem_absent_logged;
+
+/* Read back actual APPS DRV2 SLEEP/WAKE TCS slots (sm8750.dtsi apps_rsc@16500000 drv-2) with IRQs off. */
+static void
+sm8750_rpmh_capture_snap_irqs_off(void)
+{
+	sm8750_rpmh_snap.sleep_count = 0u;
+	sm8750_rpmh_snap.wake_count = 0u;
+	sm8750_rpmh_snap.cache_count = 0u;
+	if (sm8750_rsc_drv2 != NULL) {
+		for (uint32_t t = SM8750_RPMH_SLEEP_TCS_BASE; t < SM8750_RPMH_TOTAL_TCS; t++) {
+			const uint32_t en = sm8750_rsc_rd32(sm8750_tcs_off(t, SM8750_RSC_TCS_CMD_ENABLE));
+			if (en == 0u) {
+				continue;
+			}
+			const bool is_sleep = t < SM8750_RPMH_WAKE_TCS_BASE;
+			for (uint32_t idx = 0u; idx < sm8750_rpmh_ncpt; idx++) {
+				if ((en & (1u << idx)) == 0u) {
+					continue;
+				}
+				const uint32_t a = sm8750_rsc_rd32(sm8750_tcs_cmd_off(t, idx, SM8750_RSC_TCS_CMD_ADDR));
+				const uint32_t d = sm8750_rsc_rd32(sm8750_tcs_cmd_off(t, idx, SM8750_RSC_TCS_CMD_DATA));
+				if (is_sleep && sm8750_rpmh_snap.sleep_count < SM8750_RPMH_SLEEP_SLOTS_MAX) {
+					sm8750_rpmh_snap.sleep_slots[sm8750_rpmh_snap.sleep_count++] =
+					    (struct sm8750_rpmh_tcs_slot_snap){ (uint8_t)t, (uint8_t)idx, a, d };
+				} else if (!is_sleep && sm8750_rpmh_snap.wake_count < SM8750_RPMH_WAKE_TCS_CNT * SM8750_RPMH_MAX_NCPT) {
+					sm8750_rpmh_snap.wake_slots[sm8750_rpmh_snap.wake_count++] =
+					    (struct sm8750_rpmh_tcs_slot_snap){ (uint8_t)t, (uint8_t)idx, a, d };
+				}
+			}
+		}
+	}
+	for (uint32_t i = 0u; i < sm8750_rpmh_cache.count && sm8750_rpmh_snap.cache_count < SM8750_RPMH_MAX_CACHE; i++) {
+		const struct sm8750_rpmh_cache_entry *e = &sm8750_rpmh_cache.entries[i];
+		if (e->wake_val != UINT32_MAX || e->sleep_val != UINT32_MAX) {
+			sm8750_rpmh_snap.cache[sm8750_rpmh_snap.cache_count++] =
+			    (struct sm8750_rpmh_cache_snap){ e->addr, e->wake_val, e->sleep_val };
+		}
+	}
+}
+
+static void
+sm8750_rpmh_emit_printf(void *ctx __unused, const char *line)
+{
+	printf("%s\n", line);
+}
+
+static void
+sm8750_rpmh_log_tcs_snap(uint32_t n)
+{
+	sm8750_rpmh_format_tcs_snap(&sm8750_rpmh_cache, &sm8750_rpmh_snap, n, sm8750_rpmh_emit_printf, NULL);
 }
 
 static inline void
@@ -2415,10 +2473,44 @@ sm8750_cancel_end(void)
 static void
 sm8750_rpmh_log(const char *when, uint32_t n)
 {
-	char rpmh[160], smem[384];
+	char rpmh[160];
 	sm8750_rpmh_line(rpmh, sizeof(rpmh));
-	sm8750_smem_sleep_line(smem, sizeof(smem));
-	printf("sm8750-sleep: suspend %u %s: RPMh sleep %s; smem %s\n", n, when, rpmh, smem);
+
+	char item_buf[SM8750_SMEM_SUBSYS_COUNT][48];
+	const char *items[SM8750_SMEM_SUBSYS_COUNT];
+	const char *absent[SM8750_SMEM_SUBSYS_COUNT];
+	uint32_t item_cnt = 0u;
+	uint32_t absent_cnt = 0u;
+	const char *fallback = "not mapped";
+
+	if (sm8750_smem != NULL) {
+		const uint64_t now = sm8750_counter();
+		for (size_t i = 0; i < SM8750_SMEM_SUBSYS_COUNT; i++) {
+			const struct sm8750_smem_subsys_desc *d = &sm8750_smem_subsystems[i];
+			struct sm8750_smem_sleep_stat st;
+			if (!sm8750_smem_read_sleep_stat(sm8750_smem, SM8750_SMEM_SIZE, d->pid, d->item, now, &st)) {
+				absent[absent_cnt++] = d->name;
+				continue;
+			}
+			const uint64_t ms = st.accumulated / 19200ULL;
+			snprintf(item_buf[item_cnt], sizeof(item_buf[item_cnt]), "%s %u/%llu.%03llus%s",
+			    d->name, st.count, ms / 1000ULL, ms % 1000ULL, st.in_sleep ? "*" : "");
+			items[item_cnt] = item_buf[item_cnt];
+			item_cnt++;
+		}
+		if (item_cnt == 0u) {
+			struct sm8750_smem_part gpart;
+			const bool has_toc = sm8750_smem_find_partition(sm8750_smem, SM8750_SMEM_SIZE,
+			    SM8750_SMEM_GLOBAL_HOST, SM8750_SMEM_GLOBAL_HOST, &gpart);
+			fallback = has_toc ? "none" : "no-toc";
+		}
+	}
+
+	sm8750_rpmh_emit_sleep_status(n, when, rpmh, items, item_cnt, fallback, sm8750_rpmh_emit_printf, NULL);
+	if (!sm8750_smem_absent_logged) {
+		sm8750_smem_absent_logged = true;
+		sm8750_rpmh_emit_smem_absent(absent, absent_cnt, sm8750_smem != NULL, sm8750_rpmh_emit_printf, NULL);
+	}
 }
 
 int
@@ -2558,6 +2650,7 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
 		quiesce();
 	}
 	sm8750_rpmh_flush_irqs_off();
+	sm8750_rpmh_capture_snap_irqs_off();
 	sm8750_pdc_arm_s2idle(&base);
 	cpu_data_t *cdp = getCpuDatap();
 	struct sm8750_idle_cpu *pc = &sm8750_idle[boot];
@@ -2638,6 +2731,7 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
 		    sm8750_sleep_last_spurious, sm8750_idle_e[level].name, lvl_ent, lvl_den, lvl_rej);
 	}
 	sm8750_rpmh_log("wake", n);
+	sm8750_rpmh_log_tcs_snap(n);
 	if (stuck != 0) {
 		panic("sm8750-sleep: CPUs %#x did not come back from the park after suspend %u", stuck, n);
 	}
