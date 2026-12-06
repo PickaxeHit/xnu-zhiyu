@@ -53,6 +53,7 @@
 #include <arm/rtclock.h>
 #include <arm64/proc_reg.h>
 #include <pexpert/pexpert.h>
+#include <vm/pmap.h>
 #include <machine/atomic.h>
 #include <sys/errno.h>
 #include <string.h>
@@ -285,22 +286,22 @@ static volatile uint32_t *sm8750_llcc_trp;   /* k27 0064: the TRP_ATTR page, kep
 /*
  * Pre-ADSP LLCC ISLAND1 (SCID 12) reservation at EARLY_BOOT (unless sm8750-llcc-early=0), before any
  * kext starts ADSP PAS, matching Linux CONFIG_QCOM_LLCC=y probe order (drivers/soc/qcom/llcc-qcom.c
- * sm8750_data / _qcom_llcc_cfg_program_v6, arch/arm64/boot/dts/qcom/sm8750.dtsi).
+ * sm8750_data / _qcom_llcc_cfg_program_v6, arch/arm64/boot/dts/qcom/sm8750.dtsi): writes and ATTR0..3
+ * go through the broadcast OR view, num_banks comes from bank0 COMMON_STATUS0, and TRP_STATUS uses
+ * the broadcast AND view.
  */
 static void
 sm8750_llcc_early_program(volatile uint32_t *trp)
 {
-	const volatile uint32_t *hw_page = (const volatile uint32_t *)ml_io_map_with_prot(
-	    SM8750_LLCC_BCAST_OR_PA + SM8750_LLCC_V6_HW_INFO_OFF, 0x1000, VM_PROT_READ);
-	const volatile uint32_t *stat_page = (const volatile uint32_t *)ml_io_map_with_prot(
-	    SM8750_LLCC_BCAST_OR_PA + (SM8750_LLCC_ISLAND1_STAT & ~0xfffu), 0x1000, VM_PROT_READ);
-	const volatile uint32_t *bank0_page = (const volatile uint32_t *)ml_io_map_with_prot(
-	    SM8750_LLCC_BANK0_PA + (SM8750_LLCC_V6_STATUS0_OFF & ~0xfffu), 0x1000, VM_PROT_READ);
-	const volatile uint32_t *and_trp = (const volatile uint32_t *)ml_io_map_with_prot(
-	    SM8750_LLCC_BCAST_AND_PA + SM8750_LLCC_TRP_ATTR, 0x1000, VM_PROT_READ);
-	if (hw_page == NULL || stat_page == NULL || bank0_page == NULL || and_trp == NULL) {
+	const volatile uint32_t *hw_page = (const volatile uint32_t *)io_map(
+	    SM8750_LLCC_BCAST_OR_PA + SM8750_LLCC_V6_HW_INFO_OFF, 0x1000, VM_WIMG_IO, VM_PROT_READ, true);
+	const volatile uint32_t *stat_page = (const volatile uint32_t *)io_map(
+	    SM8750_LLCC_BCAST_AND_PA + (SM8750_LLCC_ISLAND1_STAT & ~0xfffu), 0x1000, VM_WIMG_IO, VM_PROT_READ, true);
+	const volatile uint32_t *bank0_page = (const volatile uint32_t *)io_map(
+	    SM8750_LLCC_BANK0_PA + (SM8750_LLCC_V6_STATUS0_OFF & ~0xfffu), 0x1000, VM_WIMG_IO, VM_PROT_READ, true);
+	if (hw_page == NULL || stat_page == NULL || bank0_page == NULL) {
 		printf("sm8750-pm: LLCC ISLAND1 (SCID 12) sm8750-llcc-early=1: auxiliary windows failed to map; nothing written\n");
-		return;
+		goto out_unmap;
 	}
 	const uint32_t attr_base = (SM8750_LLCC_ISLAND1 * 64u) / 4u;
 	const uint32_t hw_info = hw_page[0];
@@ -310,21 +311,20 @@ sm8750_llcc_early_program(volatile uint32_t *trp)
 	const uint32_t or_attr1 = trp[attr_base + 2u];
 	const uint32_t or_attr2 = trp[attr_base + 4u];
 	const uint32_t or_attr3 = trp[attr_base + 5u];
-	const uint32_t and_attr0 = and_trp[attr_base + 0u];
 	const struct sm8750_llcc_plan plan = sm8750_llcc_plan_island1(
-	    hw_info, status0, trp_stat, or_attr0, and_attr0, or_attr1, or_attr2, or_attr3);
+	    hw_info, status0, trp_stat, or_attr0, or_attr1, or_attr2, or_attr3);
 	printf("sm8750-pm: LLCC ISLAND1 (SCID 12) sm8750-llcc-early=1: pre-ADSP hw-info %#x, status0 %#x (%u banks), "
-	    "trp_status %#x, ATTR0 %#x (AND %#x), ATTR1 %#x, ATTR2 %#x, ATTR3 %#x\n",
-	    hw_info, status0, plan.banks, trp_stat, or_attr0, and_attr0, or_attr1, or_attr2, or_attr3);
+	    "trp_status(AND) %#x, ATTR0 %#x, ATTR1 %#x, ATTR2 %#x, ATTR3 %#x\n",
+	    hw_info, status0, plan.banks, trp_stat, or_attr0, or_attr1, or_attr2, or_attr3);
 	if (plan.status == SM8750_LLCC_PLAN_ALREADY_RESERVED) {
-		printf("sm8750-pm: LLCC ISLAND1 (SCID 12) sm8750-llcc-early=1: already reserved on all banks; nothing written\n");
-		return;
+		printf("sm8750-pm: LLCC ISLAND1 (SCID 12) sm8750-llcc-early=1: already reserved; nothing written\n");
+		goto out_unmap;
 	}
 	if (plan.status != SM8750_LLCC_PLAN_PROGRAM) {
 		const char *why = plan.status == SM8750_LLCC_PLAN_ACTIVE ? "SCID 12 active" :
 		    plan.status == SM8750_LLCC_PLAN_BAD_BANKS ? "invalid bank count" : "LLCC v6 not accessible";
 		printf("sm8750-pm: LLCC ISLAND1 (SCID 12) sm8750-llcc-early=1: refused (%s); nothing written\n", why);
-		return;
+		goto out_unmap;
 	}
 	trp[attr_base + 0u] = plan.attr0_want;
 	__builtin_arm_dsb(DSB_SY);
@@ -339,20 +339,19 @@ sm8750_llcc_early_program(volatile uint32_t *trp)
 		__builtin_arm_dsb(DSB_SY);
 	}
 	const uint32_t rb_or0 = trp[attr_base + 0u];
-	const uint32_t rb_and0 = and_trp[attr_base + 0u];
 	const uint32_t rb_or1 = trp[attr_base + 2u];
 	const uint32_t rb_or2 = trp[attr_base + 4u];
 	const uint32_t rb_or3 = trp[attr_base + 5u];
-	if (sm8750_llcc_verify_island1(&plan, rb_or0, rb_and0, rb_or1, rb_or2, rb_or3)) {
+	if (sm8750_llcc_verify_island1(&plan, rb_or0, rb_or1, rb_or2, rb_or3)) {
 		sm8750_llcc_early_programmed = true;
 		printf("sm8750-pm: LLCC ISLAND1 (SCID 12) sm8750-llcc-early=1: programmed and verified: "
-		    "ATTR0 %#x (AND %#x), ATTR1 %#x, ATTR2 %#x, ATTR3 %#x\n",
-		    rb_or0, rb_and0, rb_or1, rb_or2, rb_or3);
-		return;
+		    "ATTR0 %#x, ATTR1 %#x, ATTR2 %#x, ATTR3 %#x\n",
+		    rb_or0, rb_or1, rb_or2, rb_or3);
+		goto out_unmap;
 	}
 	printf("sm8750-pm: LLCC ISLAND1 (SCID 12) sm8750-llcc-early=1: readback mismatch "
-	    "(ATTR0 %#x AND %#x, ATTR1 %#x, ATTR2 %#x, ATTR3 %#x); restoring\n",
-	    rb_or0, rb_and0, rb_or1, rb_or2, rb_or3);
+	    "(ATTR0 %#x, ATTR1 %#x, ATTR2 %#x, ATTR3 %#x); restoring\n",
+	    rb_or0, rb_or1, rb_or2, rb_or3);
 	if (plan.write_attr3) {
 		trp[attr_base + 5u] = or_attr3;
 		__builtin_arm_dsb(DSB_SY);
@@ -365,6 +364,16 @@ sm8750_llcc_early_program(volatile uint32_t *trp)
 	__builtin_arm_dsb(DSB_SY);
 	trp[attr_base + 0u] = or_attr0;
 	__builtin_arm_dsb(DSB_SY);
+out_unmap:
+	if (bank0_page != NULL) {
+		ml_io_unmap((vm_offset_t)(uintptr_t)bank0_page, 0x1000);
+	}
+	if (stat_page != NULL) {
+		ml_io_unmap((vm_offset_t)(uintptr_t)stat_page, 0x1000);
+	}
+	if (hw_page != NULL) {
+		ml_io_unmap((vm_offset_t)(uintptr_t)hw_page, 0x1000);
+	}
 }
 
 /* The boot reading (thread context: the first call maps the window and logs it). */

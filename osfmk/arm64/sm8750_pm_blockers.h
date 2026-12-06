@@ -323,7 +323,7 @@ sm8750_llcc_island1_attr3(uint32_t banks)
 
 static inline struct sm8750_llcc_plan
 sm8750_llcc_plan_island1(uint32_t hw_info, uint32_t status0, uint32_t trp_status,
-    uint32_t or_attr0, uint32_t and_attr0, uint32_t or_attr1, uint32_t or_attr2, uint32_t or_attr3)
+    uint32_t or_attr0, uint32_t or_attr1, uint32_t or_attr2, uint32_t or_attr3)
 {
 	struct sm8750_llcc_plan plan = {
 		.status = SM8750_LLCC_PLAN_BAD_HW,
@@ -340,8 +340,7 @@ sm8750_llcc_plan_island1(uint32_t hw_info, uint32_t status0, uint32_t trp_status
 		plan.status = SM8750_LLCC_PLAN_BAD_HW;
 		return plan;
 	}
-	if (or_attr0 == SM8750_LLCC_ISLAND1_RES && and_attr0 == SM8750_LLCC_ISLAND1_RES &&
-	    or_attr1 == SM8750_LLCC_ISLAND1_BONUS) {
+	if (or_attr0 == SM8750_LLCC_ISLAND1_RES && or_attr1 == SM8750_LLCC_ISLAND1_BONUS) {
 		plan.status = SM8750_LLCC_PLAN_ALREADY_RESERVED;
 		return plan;
 	}
@@ -361,10 +360,10 @@ sm8750_llcc_plan_island1(uint32_t hw_info, uint32_t status0, uint32_t trp_status
 }
 
 static inline bool
-sm8750_llcc_verify_island1(const struct sm8750_llcc_plan *plan, uint32_t or_attr0, uint32_t and_attr0,
+sm8750_llcc_verify_island1(const struct sm8750_llcc_plan *plan, uint32_t or_attr0,
     uint32_t or_attr1, uint32_t or_attr2, uint32_t or_attr3)
 {
-	if (or_attr0 != plan->attr0_want || and_attr0 != plan->attr0_want || or_attr1 != plan->attr1_want) {
+	if (or_attr0 != plan->attr0_want || or_attr1 != plan->attr1_want) {
 		return false;
 	}
 	if (plan->write_attr2 && or_attr2 != plan->attr2_want) {
