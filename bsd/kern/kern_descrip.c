@@ -2955,7 +2955,8 @@ sys_fcntl_nocancel(proc_t p, struct fcntl_nocancel_args *uap, int32_t *retval)
 		goto out;
 
 	case F_GETFD:
-		*retval = (fp->fp_flags & FP_CLOEXEC) ? FD_CLOEXEC : 0;
+		*retval = ((fp->fp_flags & FP_CLOEXEC) ? FD_CLOEXEC : 0) |
+		    ((fp->fp_flags & FP_CLOFORK) ? FD_CLOFORK : 0);
 		error = 0;
 		goto out;
 
