@@ -64,6 +64,7 @@
 #include <console/serial_protos.h>
 #include <arm64/sm8750_rpmh.h>
 #include <arm64/sm8750_pdc.h>
+#include <arm64/sm8750_ipcc.h>
 
 _Static_assert(SM8750_PRINTF_LINE_MAX == SERIAL_CONS_BUF_SIZE - 2u,
     "printf line limit must match XNU SERIAL_CONS_BUF_SIZE");
@@ -1460,7 +1461,7 @@ static uint32_t sm8750_sleep_test_s, sm8750_sleep_test_count = 1;
 static uint32_t sm8750_gpio_hall = SM8750_GPIO_HALL, sm8750_gpio_kbd_status = SM8750_GPIO_KBD_STATUS;
 
 static volatile uint32_t *sm8750_spmi_core, *sm8750_spmi_cnfg, *sm8750_spmi_obsv;
-static volatile uint32_t *sm8750_spmi_intr, *sm8750_pon_chnl, *sm8750_rtc_alarm_chnl;
+static volatile uint32_t *sm8750_spmi_intr, *sm8750_pon_chnl, *sm8750_rtc_alarm_chnl, *sm8750_ipcc;
 static volatile uint8_t *sm8750_pdc_base;
 static volatile uint32_t *sm8750_pdc_spicfg;
 static uint32_t sm8750_spmi_count;
@@ -1509,7 +1510,7 @@ static uint64_t sm8750_park_windows[MAX_CPUS], sm8750_park_swallowed[MAX_CPUS];
 static uint32_t sm8750_sleep_count, sm8750_sleep_aborts, sm8750_sleep_last_irq = 1023;
 static int sm8750_sleep_last_reason;
 static uint64_t sm8750_sleep_last_ms, sm8750_sleep_total_ms, sm8750_sleep_last_polls, sm8750_sleep_last_spurious,
-    sm8750_sleep_last_ipis;
+    sm8750_sleep_last_ipis, sm8750_sleep_last_ipcc;
 static uint64_t sm8750_sleep_reasons[10];
 static uint64_t sm8750_slept_abs;                  /* for the calendar at wake */
 static bool sm8750_slept_pending;
@@ -1788,6 +1789,7 @@ sm8750_sleep_hw_setup(void)
 	sm8750_pdc_base = (volatile uint8_t *)ml_io_map(SM8750_PDC_BASE_PA, SM8750_PDC_SIZE);
 	sm8750_pdc_spicfg = (volatile uint32_t *)ml_io_map(SM8750_PDC_SPI_CFG_PAGE_PA, 0x1000);
 	sm8750_spmi_intr = (volatile uint32_t *)ml_io_map(SM8750_SPMI_INTR_PA, 0x1000);
+	sm8750_ipcc = (volatile uint32_t *)ml_io_map(SM8750_IPCC_PHYS, SM8750_IPCC_SIZE);
 	if (sm8750_pdc_base != NULL) {
 		sm8750_pdc_version = sm8750_pdc_rd32(SM8750_PDC_VERSION_REG);
 		sm8750_pdc_ok = sm8750_pdc_version != 0xffffffffu && sm8750_pdc_version >= SM8750_PDC_MIN_VERSION &&
@@ -2193,7 +2195,8 @@ sm8750_take_pending(bool *ipi)
 {
 	uint32_t id = (uint32_t)(__builtin_arm_rsr64(ICC_HPPIR1_EL1) & 0xffffff);
 	const bool pdc_spi = (id == SM8750_PDC_HALL_INTID && sm8750_pdc_hall_armed) ||
-	    (id == SM8750_PDC_SPMI_INTID && (sm8750_pdc_pon_armed || sm8750_pdc_rtc_armed));
+	    (id == SM8750_PDC_SPMI_INTID && (sm8750_pdc_pon_armed || sm8750_pdc_rtc_armed)) ||
+	    (id == SM8750_IPCC_INTID && sm8750_ipcc != NULL);
 	if (id >= 1020 || (id != SM8750_INTID_VTIMER && !sm8750_intid_ipi(id) && !pdc_spi)) {
 		return id;
 	}
@@ -2205,8 +2208,8 @@ sm8750_take_pending(bool *ipi)
 		__builtin_arm_wsr64("CNTV_CTL_EL0", CNTV_CTL_EL0_ENABLE | CNTV_CTL_EL0_IMASKED);
 		__builtin_arm_isb(ISB_SY);
 	}
-	if (id != SM8750_PDC_SPMI_INTID) {
-		/* SPMI (level) is EOI'd only after owned latches clear or the line is disabled. */
+	if (id != SM8750_PDC_SPMI_INTID && !(id == SM8750_IPCC_INTID && sm8750_ipcc != NULL)) {
+		/* Level-triggered SPMI and IPCC SPIs are EOI'd only after their latches clear. */
 		__builtin_arm_wsr64(ICC_EOIR1_EL1, id);
 		__builtin_arm_isb(ISB_SY);
 	}
@@ -2215,6 +2218,35 @@ sm8750_take_pending(bool *ipi)
 	}
 	/* (an SPI that overtook the timer between the two reads is acknowledged here: a level line asserts again) */
 	return id;
+}
+
+static uint32_t
+sm8750_ipcc_mmio_rd(void *ctx, uint32_t off)
+{
+	volatile uint32_t *base = (volatile uint32_t *)ctx;
+	return base[off >> 2];
+}
+
+static void
+sm8750_ipcc_mmio_wr(void *ctx, uint32_t off, uint32_t val)
+{
+	volatile uint32_t *base = (volatile uint32_t *)ctx;
+	base[off >> 2] = val;
+}
+
+/*
+ * IPCC SPI 229 (INTID 261) is not a system wakeup source: clear pending doorbell
+ * signals in place following Linux drivers/mailbox/qcom-ipcc.c (qcom_ipcc_irq_fn),
+ * count them, and return to s2idle. ErhaiAdsp drains the GLINK FIFO unconditionally
+ * on wake so no messages are lost.
+ */
+static void
+sm8750_handle_ipcc_irq(void)
+{
+	uint32_t cleared = sm8750_ipcc_drain_signals(sm8750_ipcc_mmio_rd, sm8750_ipcc_mmio_wr, (void *)(uintptr_t)sm8750_ipcc);
+	sm8750_sleep_last_ipcc += cleared ? cleared : 1u;
+	__builtin_arm_wsr64(ICC_EOIR1_EL1, SM8750_IPCC_INTID);
+	__builtin_arm_isb(ISB_SY);
 }
 
 static int
@@ -2372,7 +2404,7 @@ sm8750_s2idle_loop(struct sm8750_pm_wake *b, cpu_data_t *cdp, struct sm8750_idle
 	sm8750_rpmh_read_counts(rpmh0);
 	uint64_t pinged = start;
 	int reason = 0;
-	sm8750_sleep_last_polls = sm8750_sleep_last_spurious = sm8750_sleep_last_ipis = 0;
+	sm8750_sleep_last_polls = sm8750_sleep_last_spurious = sm8750_sleep_last_ipis = sm8750_sleep_last_ipcc = 0;
 	sm8750_sdam2_write_forensics(0u, 0u, 0u, 0, sm8750_sdam2_collapse_flags(rpmh0, false));
 	for (;;) {
 		int r = sm8750_wake_poll(b);
@@ -2424,6 +2456,8 @@ sm8750_s2idle_loop(struct sm8750_pm_wake *b, cpu_data_t *cdp, struct sm8750_idle
 			}
 			reason = wr;
 			break;
+		} else if (id == SM8750_IPCC_INTID && sm8750_ipcc != NULL) {
+			sm8750_handle_ipcc_irq();
 		} else {
 			sm8750_sleep_last_irq = id;
 			reason = SM8750_WAKE_IRQ;
@@ -2805,15 +2839,15 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
 	sm8750_sleep_last_reason = reason;
 	sm8750_sleep_reasons[reason]++;
 	if (reason == SM8750_WAKE_IRQ) {
-		printf("sm8750-sleep: suspend %u: woke after %llu.%03llu s by interrupt %u; %llu polls, %llu IPIs, %llu spurious; "
+		printf("sm8750-sleep: suspend %u: woke after %llu.%03llu s by interrupt %u; %llu polls, %llu IPIs, %llu spurious, %llu ipcc; "
 		    "%s +%llu (denied +%llu, rejected +%llu)\n", n, ms / 1000, ms % 1000, sm8750_sleep_last_irq,
-		    sm8750_sleep_last_polls, sm8750_sleep_last_ipis, sm8750_sleep_last_spurious,
+		    sm8750_sleep_last_polls, sm8750_sleep_last_ipis, sm8750_sleep_last_spurious, sm8750_sleep_last_ipcc,
 		    sm8750_idle_e[level].name, lvl_ent, lvl_den, lvl_rej);
 	} else {
-		printf("sm8750-sleep: suspend %u: woke after %llu.%03llu s by %s; %llu polls, %llu IPIs, %llu spurious; "
+		printf("sm8750-sleep: suspend %u: woke after %llu.%03llu s by %s; %llu polls, %llu IPIs, %llu spurious, %llu ipcc; "
 		    "%s +%llu (denied +%llu, rejected +%llu)\n", n, ms / 1000, ms % 1000,
 		    sm8750_s2idle_reason_name(reason), sm8750_sleep_last_polls, sm8750_sleep_last_ipis,
-		    sm8750_sleep_last_spurious, sm8750_idle_e[level].name, lvl_ent, lvl_den, lvl_rej);
+		    sm8750_sleep_last_spurious, sm8750_sleep_last_ipcc, sm8750_idle_e[level].name, lvl_ent, lvl_den, lvl_rej);
 	}
 	sm8750_rpmh_log("wake", n);
 	sm8750_rpmh_log_tcs_snap(n);
