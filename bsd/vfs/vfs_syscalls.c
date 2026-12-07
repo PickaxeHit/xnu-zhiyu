@@ -8124,7 +8124,7 @@ fchflagsat(__unused proc_t p, struct fchflagsat_args *uap, __unused int32_t *ret
 	struct nameidata nd;
 	uint32_t wantparent = 0;
 
-	if (uap->flag & ~(AT_SYMLINK_NOFOLLOW | AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH | AT_UNIQUE)) {
+	if (uap->flag & ~(AT_SYMLINK_NOFOLLOW | AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH)) {
 		return EINVAL;
 	}
 
@@ -8142,9 +8142,6 @@ fchflagsat(__unused proc_t p, struct fchflagsat_args *uap, __unused int32_t *ret
 	}
 	if (uap->flag & AT_RESOLVE_BENEATH) {
 		nd.ni_flag |= NAMEI_RESOLVE_BENEATH;
-	}
-	if (uap->flag & AT_UNIQUE) {
-		nd.ni_flag |= NAMEI_UNIQUE;
 	}
 	error = nameiat(&nd, uap->fd);
 	if (error) {
@@ -13989,6 +13986,9 @@ fsctlat_internal(proc_t p, int fd, user_addr_t path, u_long cmd,
 	    UIO_USERSPACE, path, ctx);
 	if (options & FSOPT_NOFOLLOW_ANY) {
 		nd.ni_flag |= NAMEI_NOFOLLOW_ANY;
+	}
+	if (options & FSOPT_RESOLVE_BENEATH) {
+		nd.ni_flag |= NAMEI_RESOLVE_BENEATH;
 	}
 	if (options & FSOPT_UNIQUE) {
 		nd.ni_flag |= NAMEI_UNIQUE;

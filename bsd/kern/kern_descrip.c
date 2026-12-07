@@ -107,6 +107,7 @@
 #include <sys/spawn.h>
 #include <sys/cprotect.h>
 #include <sys/ubc_internal.h>
+#include "k27_fd_clofork.h"
 
 #include <kern/kern_types.h>
 #include <kern/kalloc.h>
@@ -2936,6 +2937,7 @@ sys_fcntl_nocancel(proc_t p, struct fcntl_nocancel_args *uap, int32_t *retval)
 	switch (cmd) {
 	case F_DUPFD:
 	case F_DUPFD_CLOEXEC:
+	case F_DUPFD_CLOFORK:
 		if (fp_isguarded(fp, GUARD_DUP)) {
 			error = fp_guard_exception(p, fd, fp, kGUARD_EXC_DUP);
 			goto out;
@@ -2951,7 +2953,8 @@ sys_fcntl_nocancel(proc_t p, struct fcntl_nocancel_args *uap, int32_t *retval)
 		}
 		p_cred = current_cached_proc_cred(p);
 		error = finishdup(p, p_cred, fd, i,
-		    cmd == F_DUPFD_CLOEXEC ? FP_CLOEXEC : 0, retval);
+		    cmd == F_DUPFD_CLOEXEC ? FP_CLOEXEC :
+		    (cmd == F_DUPFD_CLOFORK ? FP_CLOFORK : 0), retval);
 		goto out;
 
 	case F_GETFD:
@@ -2962,6 +2965,9 @@ sys_fcntl_nocancel(proc_t p, struct fcntl_nocancel_args *uap, int32_t *retval)
 
 	case F_SETFD:
 		AUDIT_ARG(value32, (uint32_t)uap->arg);
+		fp->fp_flags = (fileproc_flags_t)k27_fd_apply_setfd_clofork(
+		    fp->fp_flags, (unsigned int)uap->arg,
+		    fp->fp_guard_attrs, FILEGLOB_DTYPE(fp->fp_glob));
 		if (uap->arg & FD_CLOEXEC) {
 			fp->fp_flags |= FP_CLOEXEC;
 			error = 0;

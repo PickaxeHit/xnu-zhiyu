@@ -400,6 +400,7 @@
 
 #if __DARWIN_C_LEVEL >= 200809L
 #define F_DUPFD_CLOEXEC         67      /* mark the dup with FD_CLOEXEC */
+#define F_DUPFD_CLOFORK         115     /* mark the dup with FD_CLOFORK */
 #endif
 
 /* file descriptor flags (F_GETFD, F_SETFD) */
