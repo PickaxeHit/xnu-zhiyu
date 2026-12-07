@@ -212,6 +212,9 @@ static const volatile uint32_t *sm8750_smem;
 uint32_t sm8750_rpmh_drv2_owner = 0;
 
 static volatile uint8_t *sm8750_rsc_drv2;
+static volatile uint8_t *sm8750_gcc_disp_ahb;
+static volatile uint8_t *sm8750_dispcc_gate;
+static volatile uint8_t *sm8750_disp_rsc;
 static uint32_t sm8750_rpmh_ncpt = SM8750_RPMH_MAX_NCPT;
 static struct sm8750_rpmh_cache sm8750_rpmh_cache;
 static uint32_t sm8750_rpmh_init_state; /* 0: uninit, 1: initing, 2: ready */
@@ -245,6 +248,24 @@ sm8750_rsc_wr32(uint32_t off, uint32_t val)
 {
 	*(volatile uint32_t *)(volatile void *)(sm8750_rsc_drv2 + off) = val;
 	__builtin_arm_dsb(DSB_SY);
+}
+
+static uint32_t
+sm8750_gcc_disp_ahb_rd32(void *ctx __unused, uint32_t off)
+{
+	return *(const volatile uint32_t *)(const volatile void *)(sm8750_gcc_disp_ahb + off);
+}
+
+static uint32_t
+sm8750_dispcc_gate_rd32(void *ctx __unused, uint32_t off)
+{
+	return *(const volatile uint32_t *)(const volatile void *)(sm8750_dispcc_gate + off);
+}
+
+static uint32_t
+sm8750_disp_rsc_rd32(void *ctx __unused, uint32_t off)
+{
+	return *(const volatile uint32_t *)(const volatile void *)(sm8750_disp_rsc + off);
 }
 
 static inline uint32_t
@@ -295,6 +316,9 @@ sm8750_rpmh_ensure_init(void)
 			sm8750_rpmh_ncpt = ncpt;
 		}
 	}
+	sm8750_gcc_disp_ahb = (volatile uint8_t *)ml_io_map(SM8750_GCC_DISP_AHB_PA, SM8750_GCC_DISP_AHB_SIZE);
+	sm8750_dispcc_gate = (volatile uint8_t *)ml_io_map(SM8750_DISPCC_GATE_PA, SM8750_DISPCC_GATE_SIZE);
+	sm8750_disp_rsc = (volatile uint8_t *)ml_io_map(SM8750_DISP_RSC_PA, SM8750_DISP_RSC_SIZE);
 	/* Linux drivers/soc/qcom/cmd-db.c: MEMREMAP_WC on aop-cmd-db@81c60000; map RO unmappable once, then release. */
 	const void *cmddb = (const void *)io_map(SM8750_CMD_DB_PA, SM8750_CMD_DB_SIZE, VM_WIMG_WCOMB, VM_PROT_READ, true);
 	if (cmddb != NULL) {
@@ -543,6 +567,7 @@ sm8750_rpmh_flush_irqs_off(void)
 }
 
 static struct sm8750_rpmh_suspend_snap sm8750_rpmh_snap;
+static struct sm8750_disp_rsc_snap sm8750_disp_rsc_snap;
 static bool sm8750_smem_absent_logged;
 
 /* Read back actual APPS DRV2 SLEEP/WAKE TCS slots (sm8750.dtsi apps_rsc@16500000 drv-2) with IRQs off. */
@@ -582,6 +607,12 @@ sm8750_rpmh_capture_snap_irqs_off(void)
 			    (struct sm8750_rpmh_cache_snap){ e->addr, e->wake_val, e->sleep_val };
 		}
 	}
+	if (sm8750_gcc_disp_ahb != NULL && sm8750_dispcc_gate != NULL && sm8750_disp_rsc != NULL) {
+		sm8750_disp_rsc_capture(sm8750_gcc_disp_ahb_rd32, sm8750_dispcc_gate_rd32,
+		    sm8750_disp_rsc_rd32, NULL, &sm8750_disp_rsc_snap);
+	} else {
+		sm8750_disp_rsc_capture(NULL, NULL, NULL, NULL, &sm8750_disp_rsc_snap);
+	}
 }
 
 static void
@@ -594,6 +625,7 @@ static void
 sm8750_rpmh_log_tcs_snap(uint32_t n)
 {
 	sm8750_rpmh_format_tcs_snap(&sm8750_rpmh_cache, &sm8750_rpmh_snap, n, sm8750_rpmh_emit_printf, NULL);
+	sm8750_disp_rsc_format_snap(&sm8750_rpmh_cache, &sm8750_disp_rsc_snap, n, sm8750_rpmh_emit_printf, NULL);
 }
 
 static inline void

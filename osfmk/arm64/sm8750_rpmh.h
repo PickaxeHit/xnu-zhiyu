@@ -1254,4 +1254,246 @@ sm8750_rpmh_amc_send_chunk(const struct sm8750_rpmh_io *io, bool stuck[SM8750_RP
 	return done ? KERN_SUCCESS : KERN_OPERATION_TIMED_OUT;
 }
 
+/*
+ * Stock DT disp_rsc@af20000 (qcom,rpmh-rsc / qcom,sde-cesta) and power/clock gate:
+ * - GCC_DISP_AHB_CBCR (0x00127004): must be accessible (CLK_OFF == 0 or CLK_ENABLE && HW_CTL)
+ *   before touching dispcc@0xaf00000.
+ * - DISP_CC_MDSS_RSCC_BCR (0x0af0c000) & DISP_CC_MDSS_RSCC_AHB_CLK (0x0af0c00c): non-GDSC
+ *   RSCC block reset/AHB branch (Linux drivers/clk/qcom/dispcc-sm8750.c:1871,1890); must be
+ *   deasserted and accessible before reading disp_rsc@0x0af20000.
+ * - disp_rsc@0x0af20000: drv-0, tcs-offset 0x520, tcs-distance 0x150, tcs-config <SLEEP=1, WAKE=1>.
+ */
+#define SM8750_GCC_DISP_AHB_PA           0x00127000ULL
+#define SM8750_GCC_DISP_AHB_SIZE         0x1000u
+#define SM8750_GCC_DISP_AHB_OFF          0x004u
+#define SM8750_DISPCC_GATE_PA            0x0AF08000ULL
+#define SM8750_DISPCC_GATE_SIZE          0x5000u
+#define SM8750_DISPCC_MDSS_GDSC_OFF      0x1000u /* 0x0af09000 relative to 0x0af08000 */
+#define SM8750_DISPCC_RSCC_BCR_OFF       0x4000u /* 0x0af0c000 */
+#define SM8750_DISPCC_NON_GDSC_AHB_OFF   0x4004u /* 0x0af0c004 */
+#define SM8750_DISPCC_RSCC_AHB_OFF       0x400Cu /* 0x0af0c00c */
+
+#define SM8750_DISP_RSC_PA               0x0AF20000ULL
+#define SM8750_DISP_RSC_SIZE             0x1000u
+#define SM8750_DISP_RSC_TCS_OFFSET       0x520u
+#define SM8750_DISP_RSC_TCS_STRIDE       0x150u
+#define SM8750_DISP_RSC_MAX_TCS          8u
+#define SM8750_DISP_RSC_MAX_NCPT         16u
+#define SM8750_DISP_RSC_MAX_SLOTS        (SM8750_DISP_RSC_MAX_TCS * SM8750_DISP_RSC_MAX_NCPT)
+
+struct sm8750_disp_rsc_tcs_state {
+	uint32_t control;
+	uint32_t status;
+	uint32_t cmd_enable;
+};
+
+struct sm8750_disp_rsc_snap {
+	bool     mapped;
+	bool     powered;
+	uint32_t gcc_disp_ahb;
+	uint32_t mdss_gdsc;
+	uint32_t rscc_bcr;
+	uint32_t non_gdsc_ahb;
+	uint32_t rscc_ahb;
+	uint32_t rsc_id;
+	uint32_t solver_cfg;
+	uint32_t prnt_chld_cfg;
+	uint32_t irq_enable;
+	uint32_t irq_status;
+	uint8_t  ver_major;
+	uint8_t  ver_minor;
+	uint8_t  tcs_count;
+	uint8_t  ncpt;
+	struct sm8750_disp_rsc_tcs_state tcs[SM8750_DISP_RSC_MAX_TCS];
+	struct sm8750_rpmh_tcs_slot_snap slots[SM8750_DISP_RSC_MAX_SLOTS];
+	uint32_t slot_count;
+};
+
+static inline bool
+sm8750_clk_branch_accessible(uint32_t cbcr)
+{
+	/* Linux clk_branch2_ops / DpuSurvey.h: CLK_OFF clear (bit31==0) or enabled + HW_CTL (bits[1:0]==3). */
+	return ((cbcr & (1u << 31)) == 0u) || ((cbcr & 3u) == 3u);
+}
+
+static inline void
+sm8750_disp_rsc_capture(
+    uint32_t (*gcc_rd)(void *ctx, uint32_t off),
+    uint32_t (*dispcc_rd)(void *ctx, uint32_t off),
+    uint32_t (*rsc_rd)(void *ctx, uint32_t off),
+    void *ctx,
+    struct sm8750_disp_rsc_snap *out)
+{
+	if (out == NULL) {
+		return;
+	}
+	*out = (struct sm8750_disp_rsc_snap){ 0 };
+	if (gcc_rd == NULL || dispcc_rd == NULL || rsc_rd == NULL) {
+		return;
+	}
+	out->mapped = true;
+	out->gcc_disp_ahb = gcc_rd(ctx, SM8750_GCC_DISP_AHB_OFF);
+	if (!sm8750_clk_branch_accessible(out->gcc_disp_ahb)) {
+		return;
+	}
+	out->mdss_gdsc = dispcc_rd(ctx, SM8750_DISPCC_MDSS_GDSC_OFF);
+	out->rscc_bcr = dispcc_rd(ctx, SM8750_DISPCC_RSCC_BCR_OFF);
+	out->non_gdsc_ahb = dispcc_rd(ctx, SM8750_DISPCC_NON_GDSC_AHB_OFF);
+	out->rscc_ahb = dispcc_rd(ctx, SM8750_DISPCC_RSCC_AHB_OFF);
+	if ((out->rscc_bcr & 1u) != 0u || !sm8750_clk_branch_accessible(out->rscc_ahb)) {
+		return;
+	}
+
+	out->powered = true;
+	out->rsc_id = rsc_rd(ctx, 0x00u);
+	out->solver_cfg = rsc_rd(ctx, 0x04u);
+	out->prnt_chld_cfg = rsc_rd(ctx, 0x0Cu);
+	out->irq_enable = rsc_rd(ctx, SM8750_DISP_RSC_TCS_OFFSET + SM8750_RSC_IRQ_ENABLE);
+	out->irq_status = rsc_rd(ctx, SM8750_DISP_RSC_TCS_OFFSET + SM8750_RSC_IRQ_STATUS);
+	out->ver_major = (uint8_t)((out->rsc_id >> 16) & 0xFFu);
+	out->ver_minor = (uint8_t)((out->rsc_id >> 8) & 0xFFu);
+
+	const bool ver3 = (out->ver_major == 0u || out->ver_major >= 3u);
+	const uint32_t reg_ctrl = ver3 ? 0x24u : 0x14u;
+	const uint32_t reg_st   = ver3 ? 0x28u : 0x18u;
+	const uint32_t reg_en   = ver3 ? 0x2Cu : 0x1Cu;
+	const uint32_t reg_addr = ver3 ? 0x38u : 0x34u;
+	const uint32_t reg_data = ver3 ? 0x3Cu : 0x38u;
+	const uint32_t cmd_stride = ver3 ? 24u : 20u;
+
+	uint32_t cfg_tcs = out->prnt_chld_cfg & 0x3Fu;
+	if (cfg_tcs == 0u) {
+		cfg_tcs = 2u; /* stock DT disp_rsc qcom,tcs-config: 1 SLEEP + 1 WAKE */
+	}
+	if (cfg_tcs > SM8750_DISP_RSC_MAX_TCS) {
+		cfg_tcs = SM8750_DISP_RSC_MAX_TCS;
+	}
+	while (cfg_tcs > 0u &&
+	    (SM8750_DISP_RSC_TCS_OFFSET + cfg_tcs * SM8750_DISP_RSC_TCS_STRIDE) > SM8750_DISP_RSC_SIZE) {
+		cfg_tcs--;
+	}
+
+	uint32_t cfg_ncpt = (out->prnt_chld_cfg >> SM8750_RSC_NCPT_SHIFT) & SM8750_RSC_NCPT_MASK;
+	if (cfg_ncpt == 0u || cfg_ncpt > SM8750_DISP_RSC_MAX_NCPT) {
+		cfg_ncpt = 8u;
+	}
+	while (cfg_ncpt > 0u &&
+	    (reg_data + (cfg_ncpt - 1u) * cmd_stride + 4u) > SM8750_DISP_RSC_TCS_STRIDE) {
+		cfg_ncpt--;
+	}
+
+	out->tcs_count = (uint8_t)cfg_tcs;
+	out->ncpt = (uint8_t)cfg_ncpt;
+
+	for (uint32_t t = 0u; t < cfg_tcs; t++) {
+		const uint32_t tb = SM8750_DISP_RSC_TCS_OFFSET + SM8750_DISP_RSC_TCS_STRIDE * t;
+		const uint32_t ctrl = rsc_rd(ctx, tb + reg_ctrl);
+		const uint32_t st = rsc_rd(ctx, tb + reg_st);
+		const uint32_t en = rsc_rd(ctx, tb + reg_en);
+		out->tcs[t] = (struct sm8750_disp_rsc_tcs_state){ ctrl, st, en };
+		if (en == 0u) {
+			continue;
+		}
+		for (uint32_t c = 0u; c < cfg_ncpt; c++) {
+			if ((en & (1u << c)) == 0u) {
+				continue;
+			}
+			if (out->slot_count >= SM8750_DISP_RSC_MAX_SLOTS) {
+				break;
+			}
+			const uint32_t cb = tb + cmd_stride * c;
+			out->slots[out->slot_count++] = (struct sm8750_rpmh_tcs_slot_snap){
+				(uint8_t)t,
+				(uint8_t)c,
+				rsc_rd(ctx, cb + reg_addr),
+				rsc_rd(ctx, cb + reg_data),
+			};
+		}
+	}
+}
+
+static inline void
+sm8750_disp_rsc_format_snap(const struct sm8750_rpmh_cache *c, const struct sm8750_disp_rsc_snap *snap,
+    uint32_t n, sm8750_rpmh_line_emit_fn emit, void *ctx)
+{
+	if (emit == NULL) {
+		return;
+	}
+	if (snap == NULL || !snap->mapped) {
+		char line[SM8750_PRINTF_LINE_MAX + 1u];
+		size_t p = sm8750_rpmh_append_str(line, sizeof(line), 0u, "sm8750-rpmh: suspend ");
+		p = sm8750_rpmh_append_u32(line, sizeof(line), p, n);
+		(void)sm8750_rpmh_append_str(line, sizeof(line), p, " disp-rsc: not mapped");
+		emit(ctx, line);
+		return;
+	}
+	if (!snap->powered) {
+		char line[SM8750_PRINTF_LINE_MAX + 1u];
+		size_t p = sm8750_rpmh_append_str(line, sizeof(line), 0u, "sm8750-rpmh: suspend ");
+		p = sm8750_rpmh_append_u32(line, sizeof(line), p, n);
+		p = sm8750_rpmh_append_str(line, sizeof(line), p, " disp-rsc: unpowered, not read (gcc=");
+		p = sm8750_rpmh_append_hex(line, sizeof(line), p, snap->gcc_disp_ahb);
+		p = sm8750_rpmh_append_str(line, sizeof(line), p, " gdsc=");
+		p = sm8750_rpmh_append_hex(line, sizeof(line), p, snap->mdss_gdsc);
+		p = sm8750_rpmh_append_str(line, sizeof(line), p, " bcr=");
+		p = sm8750_rpmh_append_hex(line, sizeof(line), p, snap->rscc_bcr);
+		p = sm8750_rpmh_append_str(line, sizeof(line), p, " rscc_ahb=");
+		p = sm8750_rpmh_append_hex(line, sizeof(line), p, snap->rscc_ahb);
+		p = sm8750_rpmh_append_str(line, sizeof(line), p, " ng=");
+		p = sm8750_rpmh_append_hex(line, sizeof(line), p, snap->non_gdsc_ahb);
+		(void)sm8750_rpmh_append_str(line, sizeof(line), p, ")");
+		emit(ctx, line);
+		return;
+	}
+
+	{
+		char line[SM8750_PRINTF_LINE_MAX + 1u];
+		size_t p = sm8750_rpmh_append_str(line, sizeof(line), 0u, "sm8750-rpmh: suspend ");
+		p = sm8750_rpmh_append_u32(line, sizeof(line), p, n);
+		p = sm8750_rpmh_append_str(line, sizeof(line), p, " disp-rsc drv: id=");
+		p = sm8750_rpmh_append_hex(line, sizeof(line), p, snap->rsc_id);
+		p = sm8750_rpmh_append_str(line, sizeof(line), p, " ver=");
+		p = sm8750_rpmh_append_u32(line, sizeof(line), p, snap->ver_major);
+		p = sm8750_rpmh_append_str(line, sizeof(line), p, ".");
+		p = sm8750_rpmh_append_u32(line, sizeof(line), p, snap->ver_minor);
+		p = sm8750_rpmh_append_str(line, sizeof(line), p, " cfg=");
+		p = sm8750_rpmh_append_hex(line, sizeof(line), p, snap->prnt_chld_cfg);
+		p = sm8750_rpmh_append_str(line, sizeof(line), p, " (tcs=");
+		p = sm8750_rpmh_append_u32(line, sizeof(line), p, snap->tcs_count);
+		p = sm8750_rpmh_append_str(line, sizeof(line), p, " ncpt=");
+		p = sm8750_rpmh_append_u32(line, sizeof(line), p, snap->ncpt);
+		p = sm8750_rpmh_append_str(line, sizeof(line), p, ") irq=");
+		p = sm8750_rpmh_append_hex(line, sizeof(line), p, snap->irq_enable);
+		p = sm8750_rpmh_append_str(line, sizeof(line), p, "/");
+		p = sm8750_rpmh_append_hex(line, sizeof(line), p, snap->irq_status);
+		p = sm8750_rpmh_append_str(line, sizeof(line), p, " gdsc=");
+		p = sm8750_rpmh_append_hex(line, sizeof(line), p, snap->mdss_gdsc);
+		p = sm8750_rpmh_append_str(line, sizeof(line), p, " ahb=");
+		p = sm8750_rpmh_append_hex(line, sizeof(line), p, snap->rscc_ahb);
+		(void)sm8750_rpmh_append_str(line, sizeof(line), p, "");
+		emit(ctx, line);
+	}
+
+	{
+		struct sm8750_line_packer packer;
+		sm8750_line_packer_init_numbered(&packer, "sm8750-rpmh: suspend ", n, "disp-rsc-tcs", snap->tcs_count, emit, ctx);
+		for (uint32_t t = 0u; t < snap->tcs_count && t < SM8750_DISP_RSC_MAX_TCS; t++) {
+			char item[64];
+			size_t p = sm8750_rpmh_append_str(item, sizeof(item), 0u, "tcs");
+			p = sm8750_rpmh_append_u32(item, sizeof(item), p, t);
+			p = sm8750_rpmh_append_str(item, sizeof(item), p, "(c=");
+			p = sm8750_rpmh_append_hex(item, sizeof(item), p, snap->tcs[t].control);
+			p = sm8750_rpmh_append_str(item, sizeof(item), p, " s=");
+			p = sm8750_rpmh_append_hex(item, sizeof(item), p, snap->tcs[t].status);
+			p = sm8750_rpmh_append_str(item, sizeof(item), p, " e=");
+			p = sm8750_rpmh_append_hex(item, sizeof(item), p, snap->tcs[t].cmd_enable);
+			(void)sm8750_rpmh_append_str(item, sizeof(item), p, ")");
+			sm8750_line_packer_add(&packer, item, ", ");
+		}
+		sm8750_line_packer_finish(&packer);
+	}
+
+	sm8750_rpmh_emit_tcs_group(c, n, "disp-rsc-slots", snap->slots, snap->slot_count, emit, ctx);
+}
+
 #endif /* _ARM64_SM8750_RPMH_H_ */
