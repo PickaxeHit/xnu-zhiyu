@@ -348,6 +348,13 @@ sm8750_rpmh_ensure_init(void)
 			}
 		}
 	}
+	/*
+	 * Hardware limit (Linux sm8750.dtsi RPMHPD_MMCX: dispcc/mdss_mdp/dsi0/dsi1/dp0):
+	 * display pipeline registers live under MMCX and XNU relies on UEFI state across
+	 * s2idle rather than re-initializing DPU/DSI/PHY on resume; drop once resume re-init exists.
+	 */
+	sm8750_rpmh_preserve_mmcx_sleep(&sm8750_rpmh_cache);
+	printf("sm8750-rpmh: mmcx.lvl preserved across sleep (display pipeline state)\n");
 	os_atomic_store(&sm8750_rpmh_init_state, 2u, release);
 }
 
@@ -569,6 +576,7 @@ sm8750_rpmh_flush_irqs_off(void)
 
 static struct sm8750_rpmh_suspend_snap sm8750_rpmh_snap;
 static struct sm8750_disp_rsc_snap sm8750_disp_rsc_snap;
+static struct sm8750_ddr_stats_snap sm8750_ddr_stats_entry, sm8750_ddr_stats_wake;
 static bool sm8750_smem_absent_logged;
 
 /* Read back actual APPS DRV2 SLEEP/WAKE TCS slots (sm8750.dtsi apps_rsc@16500000 drv-2) with IRQs off. */
@@ -614,6 +622,7 @@ sm8750_rpmh_capture_snap_irqs_off(void)
 	} else {
 		sm8750_disp_rsc_capture(NULL, NULL, NULL, NULL, &sm8750_disp_rsc_snap);
 	}
+	sm8750_ddr_stats_capture(sm8750_rpmh_stats, &sm8750_ddr_stats_entry);
 }
 
 static void
@@ -627,6 +636,8 @@ sm8750_rpmh_log_tcs_snap(uint32_t n)
 {
 	sm8750_rpmh_format_tcs_snap(&sm8750_rpmh_cache, &sm8750_rpmh_snap, n, sm8750_rpmh_emit_printf, NULL);
 	sm8750_disp_rsc_format_snap(&sm8750_rpmh_cache, &sm8750_disp_rsc_snap, n, sm8750_rpmh_emit_printf, NULL);
+	sm8750_ddr_stats_capture(sm8750_rpmh_stats, &sm8750_ddr_stats_wake);
+	sm8750_ddr_stats_format_delta(&sm8750_ddr_stats_entry, &sm8750_ddr_stats_wake, n, sm8750_rpmh_emit_printf, NULL);
 }
 
 static inline void
