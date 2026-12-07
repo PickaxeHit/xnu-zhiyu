@@ -56,7 +56,9 @@ void sm8750_sleep_system_up(void (*request_sleep)(void));
  */
 int sm8750_s2idle_cancel(const char *who, const char *why);
 /* IOPMrootDomain (FRESH: the drivers about to go down) and IOCPUSleepKernel (before PreSleep): the window for the next suspend. */
-void sm8750_s2idle_cancel_window(bool fresh);
+void sm8750_s2idle_cancel_window(bool fresh, bool lid_sleep);
+/* The root domain received a lid-open notification during the current attempt. */
+void sm8750_s2idle_lid_opened(void);
 /* IOCPUSleepKernel: sm8750-sleep-cancel-test names the suspend about to happen. */
 bool sm8750_s2idle_cancel_test_due(void);
 
@@ -97,6 +99,6 @@ __END_DECLS
 #define SM8750_WAKE_TIMER        6   /* sm8750-sleep-max */
 #define SM8750_WAKE_IRQ          7   /* an interrupt other than the poll timer was pending */
 #define SM8750_WAKE_KEYBOARD     8   /* the keyboard's status line (gpio95, latched by ErhaiKeyboard) */
-#define SM8750_WAKE_CANCELLED    9   /* k27 0064: a driver cancelled it (sm8750-sleep-cancel=1): nothing was suspended */
+#define SM8750_WAKE_CANCELLED    9   /* k27 0064: driver veto or stale lid sleep; nothing was suspended */
 
 #endif /* _ARM64_SM8750_PM_H_ */

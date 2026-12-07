@@ -538,7 +538,8 @@ extern "C" const char *sm8750_s2idle_reason_name(int reason);
 extern "C" void sm8750_sleep_system_up(void (*request_sleep)(void));
 /* k27 0064: a driver's cancel of the suspend in progress (sm8750-sleep-cancel=1) */
 extern "C" int sm8750_s2idle_cancel(const char *who, const char *why);
-extern "C" void sm8750_s2idle_cancel_window(bool fresh);
+extern "C" void sm8750_s2idle_cancel_window(bool fresh, bool lid_sleep);
+extern "C" void sm8750_s2idle_lid_opened(void);
 
 /* sm8750-sleep-test: the timed sleep request, as a "Sleep Now" from a power controller would be */
 static void
@@ -4554,7 +4555,10 @@ IOPMrootDomain::willNotifyPowerChildren( IOPMPowerStateIndex newPowerState )
 	if (SLEEP_STATE == newPowerState) {
 #if defined(XNU_VM_GUEST) && defined(__arm64__)
 		/* piano (k27 0064): the drivers go down next; from here until the freeze one of them may cancel this suspend */
-		sm8750_s2idle_cancel_window(true);
+		sm8750_s2idle_cancel_window(true, lastSleepReason == kIOPMSleepReasonClamshell);
+		if (!clamshellClosed) {
+			sm8750_s2idle_lid_opened();
+		}
 #endif
 		notifierThread = current_thread();
 
@@ -8958,7 +8962,14 @@ IOPMrootDomain::handlePowerNotification( UInt32 msg )
 	 * Sleep Now!
 	 */
 	if (msg & kIOPMSleepNow) {
-		privateSleepSystem(kIOPMSleepReasonSoftware);
+		uint32_t reason = kIOPMSleepReasonSoftware;
+#if defined(XNU_VM_GUEST) && defined(__arm64__)
+		/* Sm8750Policy::kLidSleepNow (bit 19) tags AC lid demand sleep without altering reported AC state. */
+		if (sm8750_sleep_enabled() && (msg & (1u << 19))) {
+			reason = kIOPMSleepReasonClamshell;
+		}
+#endif
+		privateSleepSystem(reason);
 	}
 
 	/*
@@ -8999,6 +9010,9 @@ IOPMrootDomain::handlePowerNotification( UInt32 msg )
 		// Update our internal state and tell general interest clients
 		clamshellClosed = false;
 		clamshellExists = true;
+#if defined(XNU_VM_GUEST) && defined(__arm64__)
+		sm8750_s2idle_lid_opened();
+#endif
 
 		// Don't issue a hid tickle when lid is open and polled on wake
 		if (msg & kIOPMSetValue) {
@@ -9333,6 +9347,12 @@ IOPMrootDomain::evaluatePolicy( int stimulus, uint32_t arg )
 
 	case kStimulusDemandSystemSleep:
 		DLOG("evaluatePolicy( %d, 0x%x )\n", stimulus, arg);
+#if defined(XNU_VM_GUEST) && defined(__arm64__)
+		/* The lid can reopen while the demand-sleep stimulus is in the PM queue. */
+		if (arg == kIOPMSleepReasonClamshell && sm8750_sleep_enabled() && !clamshellClosed) {
+			break;
+		}
+#endif
 		displayIdleForDemandSleep = true;
 		if (wrangler && wranglerIdleSettings) {
 			// Request wrangler idle only when demand sleep is triggered

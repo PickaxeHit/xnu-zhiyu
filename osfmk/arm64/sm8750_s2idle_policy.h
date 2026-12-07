@@ -68,7 +68,7 @@ sm8750_llcc_live_due(int seen, int *said)
 
 #define SM8750_WINDOW_CLOSED     0   /* no system sleep in progress */
 #define SM8750_WINDOW_OPEN       1   /* the drivers' kOff, the platform sleep actions, the park */
-#define SM8750_WINDOW_SHUT       2   /* the freeze: nothing else runs any more */
+#define SM8750_WINDOW_SHUT       2   /* freeze committed or a cancellation is unwinding */
 
 /* A request's answer (sm8750_s2idle_cancel; IOPMrootDomain's "sm8750-sleep-cancel" maps them to IOReturns). */
 #define SM8750_CANCEL_TAKEN      0   /* this suspend will not happen (asked now or by an earlier caller) */
@@ -79,6 +79,7 @@ sm8750_llcc_live_due(int seen, int *said)
 struct sm8750_cancel {
 	uint32_t window;                /* SM8750_WINDOW_* */
 	uint32_t attempt;               /* the suspend the window is for (its number in machdep.sm8750_sleep) */
+	bool     lid_sleep;             /* this attempt was requested by closing the lid */
 	bool     cancelled;
 	uint32_t callers;               /* the requests taken in this window */
 	char     who[SM8750_CANCEL_WHO]; /* the first caller's, printable, always terminated */
@@ -106,13 +107,14 @@ sm8750_cancel_copy(char *dst, size_t n, const char *src)
  * forgotten. Not FRESH (IOCPUSleepKernel, before PreSleep): opened only when not open yet, so a cancel asked in a driver's kOff
  * stays. */
 static inline void
-sm8750_cancel_open(struct sm8750_cancel *c, uint32_t attempt, bool fresh)
+sm8750_cancel_open(struct sm8750_cancel *c, uint32_t attempt, bool fresh, bool lid_sleep)
 {
 	if (!fresh && c->window == SM8750_WINDOW_OPEN) {
 		return;
 	}
 	c->window = SM8750_WINDOW_OPEN;
 	c->attempt = attempt;
+	c->lid_sleep = lid_sleep;
 	c->cancelled = false;
 	c->callers = 0;
 	c->who[0] = '\0';
@@ -140,6 +142,15 @@ sm8750_cancel_request(struct sm8750_cancel *c, bool enabled, const char *who, co
 	return SM8750_CANCEL_TAKEN;
 }
 
+/* A reopen invalidates a lid-triggered attempt even with optional driver vetoes disabled. */
+static inline void
+sm8750_cancel_lid_opened(struct sm8750_cancel *c)
+{
+	if (c->lid_sleep && c->window == SM8750_WINDOW_OPEN && !c->cancelled) {
+		(void)sm8750_cancel_request(c, true, "lid", "cover reopened before lid sleep");
+	}
+}
+
 /* Whether the suspend in progress is cancelled (the entry, the park's wait). */
 static inline bool
 sm8750_cancel_pending(const struct sm8750_cancel *c)
@@ -147,12 +158,14 @@ sm8750_cancel_pending(const struct sm8750_cancel *c)
 	return c->window == SM8750_WINDOW_OPEN && c->cancelled;
 }
 
-/* The freeze, or the suspend's return before it: the window shuts; true when the suspend is cancelled (counted once). */
+/* Under the cancel lock: consume a pending veto and shut the window. At freeze, shut it even without a veto. */
 static inline bool
-sm8750_cancel_shut(struct sm8750_cancel *c)
+sm8750_cancel_consume(struct sm8750_cancel *c, bool freeze)
 {
 	bool cancelled = sm8750_cancel_pending(c);
-	c->window = SM8750_WINDOW_SHUT;
+	if (freeze || cancelled) {
+		c->window = SM8750_WINDOW_SHUT;
+	}
 	if (cancelled) {
 		c->total++;
 	}

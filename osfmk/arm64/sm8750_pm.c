@@ -1963,9 +1963,13 @@ sm8750_wake_baseline(struct sm8750_pm_wake *b)
 	uint8_t pon = 0, misc = 0;
 	bool pon_ok = sm8750_pon_apid >= 0 && sm8750_spmi_read(sm8750_pon_apid, SM8750_PON_RT_STS, &pon, 1) == 0;
 	bool usb_ok = sm8750_typec_apid >= 0 && sm8750_spmi_read(sm8750_typec_apid, 0x0b, &misc, 1) == 0;
-	sm8750_pm_wake_arm(b, sm8750_sleep_wake, pon_ok, pon, erhai_hall != NULL, erhai_hall ? erhai_hall[1] : 0,
-	    sm8750_kbd_status != NULL, sm8750_kbd_status ? sm8750_kbd_status[2] : 0, sm8750_kbd_status ? sm8750_kbd_status[3] : 0,
-	    usb_ok, misc);
+	sm8750_pm_wake_arm(b, sm8750_sleep_wake, sm8750_pon_apid >= 0, pon_ok, pon, erhai_hall != NULL, erhai_hall ? erhai_hall[1] : 0,
+	    sm8750_kbd_status != NULL, sm8750_kbd_status ? sm8750_kbd_status[2] : 0, usb_ok, misc);
+	if (sm8750_kbd_status != NULL && (b->src & SM8750_SRC_KEYBOARD) != 0u) {
+		/* SM8750 TLMM INTR_STATUS (+0x0c) clears on writing 0 (Linux pinctrl-msm.c / pinctrl-sm8750.c). */
+		sm8750_kbd_status[3] = 0u;
+		__builtin_arm_dsb(DSB_SY);
+	}
 }
 
 /* One look at the armed sources, interrupts masked (only those not armed in PDC are polled): a SM8750_WAKE_* reason, or 0. */
@@ -2529,13 +2533,24 @@ sm8750_cancel_lock_drop(boolean_t istate)
 }
 
 void
-sm8750_s2idle_cancel_window(bool fresh)
+sm8750_s2idle_cancel_window(bool fresh, bool lid_sleep)
 {
 	if (!sm8750_sleep_on) {
 		return;
 	}
 	boolean_t istate = sm8750_cancel_lock_take();
-	sm8750_cancel_open(&sm8750_cancel, sm8750_sleep_count + 1, fresh);
+	sm8750_cancel_open(&sm8750_cancel, sm8750_sleep_count + 1, fresh, lid_sleep && (sm8750_sleep_wake & SM8750_SRC_LID));
+	sm8750_cancel_lock_drop(istate);
+}
+
+void
+sm8750_s2idle_lid_opened(void)
+{
+	if (!sm8750_sleep_on) {
+		return;
+	}
+	boolean_t istate = sm8750_cancel_lock_take();
+	sm8750_cancel_lid_opened(&sm8750_cancel);
 	sm8750_cancel_lock_drop(istate);
 }
 
@@ -2576,13 +2591,22 @@ sm8750_s2idle_cancel(const char *who, const char *why)
 	return r;
 }
 
-/* The suspend's own look at the window: SHUT also shuts it (the freeze, or a return before it). True when it is cancelled;
- * then the first caller's name and reason in WHO / WHY. */
+/* The park wait polls without consuming the veto. The abort path consumes it at the freeze boundary. */
 static bool
-sm8750_cancel_take(bool shut, char *who, char *why)
+sm8750_cancel_is_pending(void)
 {
 	boolean_t istate = sm8750_cancel_lock_take();
-	const bool cancelled = shut ? sm8750_cancel_shut(&sm8750_cancel) : sm8750_cancel_pending(&sm8750_cancel);
+	const bool pending = sm8750_cancel_pending(&sm8750_cancel);
+	sm8750_cancel_lock_drop(istate);
+	return pending;
+}
+
+/* Consume a veto and copy the first caller's name and reason. At FREEZE, shut the window even without a veto. */
+static bool
+sm8750_cancel_take(bool freeze, char *who, char *why)
+{
+	boolean_t istate = sm8750_cancel_lock_take();
+	const bool cancelled = sm8750_cancel_consume(&sm8750_cancel, freeze);
 	if (cancelled) {
 		memcpy(who, sm8750_cancel.who, SM8750_CANCEL_WHO);
 		memcpy(why, sm8750_cancel.why, SM8750_CANCEL_WHY);
@@ -2655,9 +2679,9 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
 	thread_block(THREAD_CONTINUE_NULL);
 	const int boot = cpu_number();
 	const uint32_t n = ++sm8750_sleep_count;
-	/* k27 0064: cancelled already (a driver's kOff or PreSleep): nothing is suspended, nothing armed */
+	/* k27 0064: consume any kOff or PreSleep veto. Otherwise leave the window open for the park. */
 	char cancel_who[SM8750_CANCEL_WHO], cancel_why[SM8750_CANCEL_WHY];
-	if (sm8750_cancel_take(true, cancel_who, cancel_why)) {
+	if (sm8750_cancel_take(false, cancel_who, cancel_why)) {
 		sm8750_sleep_last_ms = 0;
 		sm8750_sleep_last_reason = SM8750_WAKE_CANCELLED;
 		sm8750_sleep_reasons[SM8750_WAKE_CANCELLED]++;
@@ -2685,6 +2709,11 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
 	}
 	struct sm8750_pm_wake base;
 	sm8750_wake_baseline(&base);
+	/* An open raw Hall baseline can precede the debounced notification.
+	 * After a closed baseline, the normal lid wake detector stays armed. */
+	if (erhai_hall != NULL && !(base.src & SM8750_SRC_LID)) {
+		sm8750_s2idle_lid_opened();
+	}
 	sm8750_wdt_arm();
 	printf("sm8750-sleep: suspend %u: CPUs down to %s, wake on%s%s%s%s%s%s, poll %u ms, watchdog %s\n", n,
 	    sm8750_idle_e[level].name, base.src & SM8750_SRC_POWER ? " power-key" : "", base.src & SM8750_SRC_LID ? " cover-open" : "",
@@ -2717,7 +2746,7 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
 	uint64_t deadline;
 	clock_interval_to_deadline(1000, NSEC_PER_MSEC, &deadline);
 	while ((os_atomic_load(&sm8750_parked, acquire) & want) != want) {
-		if (sm8750_cancel_take(false, cancel_who, cancel_why)) {   /* k27 0064: a driver's cancel while the others park */
+		if (sm8750_cancel_is_pending()) {   /* k27 0064: a driver's cancel while the others park */
 			abort_why = "cancelled";
 			break;
 		}
@@ -2768,6 +2797,7 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
 			sm8750_sleep_aborts++;
 			printf("sm8750-sleep: suspend %u aborted: CPUs %#x %s\n", n, missing, abort_why);
 		}
+		sm8750_sleep_last_ms = 0;
 		sm8750_sleep_last_reason = why;
 		sm8750_sleep_reasons[why]++;
 		sm8750_cancel_end();
@@ -3130,7 +3160,12 @@ sm8750_s2idle_cancel(const char *who __unused, const char *why __unused)
 }
 
 void
-sm8750_s2idle_cancel_window(bool fresh __unused)
+sm8750_s2idle_cancel_window(bool fresh __unused, bool lid_sleep __unused)
+{
+}
+
+void
+sm8750_s2idle_lid_opened(void)
 {
 }
 
