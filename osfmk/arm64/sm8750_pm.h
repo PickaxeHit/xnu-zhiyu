@@ -82,6 +82,7 @@ size_t erhai_boot_guard_format(char *buf, size_t len);
  */
 void sm8750_restart_begin(const char *who, int wait);
 int sm8750_restart_started(void);
+void sm8750_reboot_begin(int halt, int panic);
 /* k27 0069: erhai-psci-halt, PE_halt_restart through PSCI; machdep.erhai_psci_halt (get 0/1; set 0 done, -1/-2/-3 refused). */
 int erhai_psci_halt_get(void);
 int erhai_psci_halt_set(int on);

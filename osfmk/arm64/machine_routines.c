@@ -975,6 +975,7 @@ ml_read_psci_conduit(void)
 #include <arm64/sm8750_pm.h>
 #include "sm8750_guard_policy.h"
 #include "erhai_halt_policy.h"
+#include "sm8750_orderly_policy.h"
 #define GH_WDT_CONTROL  0x86000005ULL
 #define GH_WDT_STATUS   0x86000006ULL
 #define GH_WDT_PING     0x86000007ULL
@@ -1565,20 +1566,71 @@ sm8750_guard_healthy(uint64_t now)
 
 /*
  * reboot(2) has begun (bsd/kern/kern_shutdown.c reboot_kernel, once system_inshutdown is set): userland is torn down and nobody is
- * left to finish it but the kernel. On 2026-12-01 one hung after launchd's reboot(2) (after four WindowServer restarts): the kernel
- * ran on, the guard kept pinging the watchdog, and only the debug console's reset brought the tablet back; without that it waits for
- * a long press of the power key. The guard now gives it sm8750-reboot-grace seconds (default 120) and then does what was asked
- * itself: PSCI SYSTEM_RESET, or SYSTEM_OFF for a power-off, and stops pinging, so the watchdog bites within 32 s if the firmware
- * refuses. The restart reason is left as it is (sm8750_restart_begin).
+ * left to finish it but the kernel. If the armed boot guard holds bootloader until its health decision, an orderly restart or
+ * power-off restores the restart reason to normal (after the milestone exec, never for RB_PANIC or erhai-reset-to=bootloader)
+ * before starting the sm8750-reboot-grace watchdog deadline.
  */
-void sm8750_reboot_begin(int halt);
-
 void
-sm8750_reboot_begin(int halt)
+sm8750_reboot_begin(int halt, int panic)
 {
+	const uint64_t now = sm8750_guard_uptime_ns();
+	const uint64_t milestone = os_atomic_load(&sm8750_guard_milestone_ns, relaxed);
+	const char *why = NULL;
+	int err;
+
+	switch (sm8750_orderly_decide(sm8750_guard_state == SM8750_GUARD_ARMED,
+	    sm8750_guard_keep_reason, sm8750_guard_need_exec, milestone,
+	    panic != 0, sm8750_guard_reason)) {
+	case SM8750_ORDERLY_NONE:
+	case SM8750_ORDERLY_ALREADY_NORMAL:
+		sm8750_restart_begin("reboot(2)", 0);
+		break;
+	case SM8750_ORDERLY_NORMAL:
+		if (!sm8750_orderly_claim(&sm8750_restart_word)) {
+			printf("erhai-boot-guard: an orderly %s (reboot(2)) at %llu ms, but a restart began (%s) or a guard write "
+			    "is in flight: the restart reason is left as it is\n",
+			    halt ? "power-off" : "restart", now / NSEC_PER_MSEC, sm8750_restart_who);
+			sm8750_restart_begin("reboot(2)", 0);
+			break;
+		}
+		sm8750_restart_ns = now;
+		sm8750_restart_who = "reboot(2)";
+		err = sm8750_set_restart_reason(0, "erhai-boot-guard");
+		sm8750_orderly_release(&sm8750_restart_word);
+		sm8750_guard_reason_err = err;
+		if (err == 0) {
+			sm8750_guard_reason = 0;
+		}
+		sm8750_guard_decided_ns = now;
+		sm8750_guard_state = SM8750_GUARD_HEALTHY;
+		if (err == 0) {
+			printf("erhai-boot-guard: an orderly %s (reboot(2)) at %llu ms after the exec of %s: restart reason normal\n",
+			    halt ? "power-off" : "restart",
+			    milestone != 0 ? (now - milestone) / NSEC_PER_MSEC : now / NSEC_PER_MSEC,
+			    milestone != 0 ? sm8750_guard_exec_name : "nothing (uptime)");
+		} else {
+			printf("erhai-boot-guard: an orderly %s (reboot(2)): the restart reason write failed (%d): it stays %s\n",
+			    halt ? "power-off" : "restart", err, sm8750_guard_reason_name(sm8750_guard_reason));
+		}
+		break;
+	case SM8750_ORDERLY_PANIC:
+		why = "RB_PANIC";
+		break;
+	case SM8750_ORDERLY_KEEP:
+		why = "erhai-reset-to";
+		break;
+	default:
+		why = "no exec of the milestone yet";
+		break;
+	}
+	if (why != NULL) {
+		printf("erhai-boot-guard: an orderly %s (reboot(2)) at %llu ms: %s, the restart reason stays %s\n",
+		    halt ? "power-off" : "restart", now / NSEC_PER_MSEC, why,
+		    sm8750_guard_reason_name(sm8750_guard_reason));
+		sm8750_restart_begin("reboot(2)", 0);
+	}
 	sm8750_reboot_halt = halt != 0;
-	sm8750_reboot_ns = sm8750_guard_uptime_ns();
-	sm8750_restart_begin("reboot(2)", 0);
+	sm8750_reboot_ns = now;
 	printf("erhai-boot-guard: reboot(2) began at %llu ms (%s): if it has not ended in %u s the armed guard ends it\n",
 	    sm8750_reboot_ns / NSEC_PER_MSEC, sm8750_reboot_halt ? "power-off" : "restart", sm8750_reboot_grace_s);
 }
