@@ -2593,6 +2593,9 @@ vfs_getrealpath_with_vp(const char * path, char * realpath, size_t bufsize, vfs_
 		ino = strtouq(str, &str, 10);
 	}
 
+#if CONFIG_UNION_MOUNTS
+unionget:
+#endif /* CONFIG_UNION_MOUNTS */
 	/* Get the target vnode. */
 	if (ino == 2) {
 		struct vfs_attr vfsattr;
@@ -2616,7 +2619,26 @@ vfs_getrealpath_with_vp(const char * path, char * realpath, size_t bufsize, vfs_
 	} else {
 		error = VFS_VGET(mp, ino, &vp, ctx);
 	}
+#if CONFIG_UNION_MOUNTS
+	if (error == ENOENT && (mp->mnt_flag & MNT_UNION) && mp->mnt_vnodecovered != NULLVP) {
+		/*
+		 * Match vnode_getfromid() (bsd/vfs/vfs_syscalls.c): if the fileid
+		 * is not on a union mount, check the mounted-on volume (needed
+		 * when union-hide-lower=1 reports the upper mount's fsid for files
+		 * on the covered lower root volume).
+		 */
+		struct mount *tmp = mp;
+		mp = vnode_mount(tmp->mnt_vnodecovered);
+		vfs_unbusy(tmp);
+		if (mp != NULL && vfs_busy(mp, LK_NOWAIT) == 0) {
+			goto unionget;
+		}
+	} else {
+		vfs_unbusy(mp);
+	}
+#else
 	vfs_unbusy(mp);
+#endif /* CONFIG_UNION_MOUNTS */
 	if (error) {
 		goto out;
 	}
