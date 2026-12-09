@@ -193,4 +193,26 @@ sm8750_cancel_test_due(uint32_t test, uint32_t attempt)
 	return test != 0 && attempt == test;
 }
 
+/*
+ * The PMIC RTC alarm of a suspend, the timed wake that survives CX collapse (a CPU timer interrupt does not reach a
+ * collapsed SoC): the next Gunyah watchdog feed when feeding (FEED_S after now), or the final wake of sm8750-sleep-max
+ * (an RTC second, 0 none), whichever comes first; 0 when there is nothing to arm.
+ */
+static inline uint32_t
+sm8750_s2idle_rtc_target(uint32_t now_s, uint32_t final_s, bool feeding, uint32_t feed_s)
+{
+	uint32_t target = now_s + feed_s;
+	if (!feeding || (final_s != 0u && final_s < target)) {
+		target = final_s;
+	}
+	return target;
+}
+
+/* An alarm at now_s is a feed (the suspend goes on, the next alarm armed) unless it is the final wake. */
+static inline bool
+sm8750_s2idle_rtc_is_feed(uint32_t now_s, uint32_t final_s, bool feeding)
+{
+	return feeding && (final_s == 0u || now_s < final_s);
+}
+
 #endif /* SM8750_S2IDLE_POLICY_H */
