@@ -977,6 +977,7 @@ ml_read_psci_conduit(void)
 #include "erhai_halt_policy.h"
 #include "sm8750_orderly_policy.h"
 #include "erhai_reset_cause.h"
+#include "erhai_panic_record.h"
 #define GH_WDT_CONTROL  0x86000005ULL
 #define GH_WDT_STATUS   0x86000006ULL
 #define GH_WDT_PING     0x86000007ULL
@@ -1406,6 +1407,172 @@ erhai_reset_cause_init(void)
 }
 STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, erhai_reset_cause_init);
 
+/*
+ * The panic string kept across the reset (erhai_panic_record.h) at erhai-panic-record=<physical address> (board.toml [reset]:
+ * in Linux's ramoops dmesg zone 1, past the header Linux rewrites; absent or 0: off). The boot votes the copies into
+ * machdep.sm8750_last_panic, measures what the reset kept into machdep.erhai_panic_area, and clears them; the panic flow writes
+ * them first thing (kern/debug.c, erhai_panic_record_write), plain stores into memory mapped at boot, so nothing there can wait on
+ * a lock or a mapping.
+ */
+extern int vsnprintf(char *, size_t, const char *, va_list);   /* osfmk/kern/printf.c, as kern/debug.c declares it */
+static volatile uint8_t *erhai_panic_area;
+static struct erhai_panic_record erhai_panic_last;
+static uint32_t erhai_panic_last_undecided;
+static int erhai_panic_last_state;              /* 0 no record, 1 intact, 2 the vote left the CRC wrong */
+static struct erhai_panic_retention erhai_panic_kept;
+static bool erhai_panic_written, erhai_panic_console_saved;
+static uint64_t erhai_panic_console_mark = UINT64_MAX;
+/* The previous boot's console copy as voted, and at a panic the scratch for this boot's */
+static char erhai_panic_console_text[ERHAI_PANIC_CONSOLE_BYTES - 8 + 1];
+static uint32_t erhai_panic_console_len, erhai_panic_console_odd, erhai_panic_console_undecided;
+
+void
+erhai_panic_record_write(unsigned long caller, const char *fmt, va_list *args)
+{
+	volatile uint8_t *area = erhai_panic_area;
+	if (area == NULL || fmt == NULL || os_atomic_xchg(&erhai_panic_written, true, relaxed)) {
+		return;   /* off, or a nested panic: the first one's record stays */
+	}
+	erhai_panic_console_mark = console_pstore_mark();
+	char text[ERHAI_PANIC_TEXT];
+	int n;
+	if (args != NULL) {
+		va_list ap;
+		va_copy(ap, *args);
+		n = vsnprintf(text, sizeof(text), fmt, ap);
+		va_end(ap);
+	} else {
+		n = snprintf(text, sizeof(text), "%s", fmt);
+	}
+	const size_t len = n < 0 ? 0 : (size_t)n < sizeof(text) ? (size_t)n : sizeof(text) - 1;
+	struct erhai_panic_record rec;
+	erhai_panic_record_fill(&rec, (uint32_t)cpu_number(), caller, vm_kernel_slide, text, len);
+	erhai_panic_record_store(area, &rec);
+	__builtin_arm_dsb(0xf);
+}
+
+/*
+ * At the panic's reset (sm8750_pe_halt_restart): the console from ERHAI_PANIC_CONSOLE_BEFORE bytes before the panic began on, the
+ * panic log and its backtrace among it, ERHAI_PANIC_CONSOLE_COPIES times after the canary. Plain reads of the pstore ring and
+ * stores into memory mapped at boot.
+ */
+static void
+erhai_panic_console_save(void)
+{
+	volatile uint8_t *area = erhai_panic_area;
+	if (area == NULL || os_atomic_xchg(&erhai_panic_console_saved, true, relaxed)) {
+		return;
+	}
+	uint8_t *data = (uint8_t *)erhai_panic_console_text;
+	const uint32_t head[2] = {ERHAI_PANIC_CONSOLE_MAGIC, console_pstore_copy_since((volatile uint8_t *)data,
+		                          ERHAI_PANIC_CONSOLE_BYTES - 8, erhai_panic_console_mark, ERHAI_PANIC_CONSOLE_BEFORE)};
+	for (unsigned c = 0; c < ERHAI_PANIC_CONSOLE_COPIES; c++) {
+		volatile uint8_t *copy = area + ERHAI_PANIC_CONSOLE_AT + c * ERHAI_PANIC_CONSOLE_BYTES;
+		for (size_t i = 0; i < sizeof(head); i++) {
+			copy[i] = erhai_panic_encode(c, ((const uint8_t *)head)[i]);
+		}
+		for (uint32_t i = 0; i < head[1]; i++) {
+			copy[8 + i] = erhai_panic_encode(c, data[i]);
+		}
+	}
+	__builtin_arm_dsb(0xf);
+}
+
+const char *
+erhai_panic_console(uint32_t *len)
+{
+	*len = erhai_panic_console_len;
+	return erhai_panic_console_text;
+}
+
+size_t
+erhai_panic_record_format(char *buf, size_t len)
+{
+	const struct erhai_panic_record *r = &erhai_panic_last;
+	int n;
+	if (erhai_panic_area == NULL) {
+		n = snprintf(buf, len, "off (erhai-panic-record)");
+	} else if (erhai_panic_last_state == 0) {
+		n = snprintf(buf, len, "none: the previous boot left no panic record");
+	} else {
+		n = snprintf(buf, len, "%s, %u bits undecided: cpu %u caller %#llx (%#llx in the kernel file): %s",
+		    erhai_panic_last_state == 1 ? "intact" : "damaged (the CRC does not match after the vote)", erhai_panic_last_undecided,
+		    r->cpu, r->caller, r->caller - r->slide, r->text);
+	}
+	return n < 0 ? 0 : (size_t)n < len ? (size_t)n : len - 1;
+}
+
+/* What the reset kept of the area: the canary, and the 1 bits in the plain and the complemented record copies, whose cleared state
+ * is all 0 and all 1 (a written record leaves thousands of 1 bits in the plain copies), and the console copy's vote. */
+size_t
+erhai_panic_area_format(char *buf, size_t len)
+{
+	const struct erhai_panic_retention *k = &erhai_panic_kept;
+	int n = erhai_panic_area == NULL ? snprintf(buf, len, "off (erhai-panic-record)") :
+	    snprintf(buf, len, "canary: %u of %u 1 bits kept, %u of %u 0 bits read 1; record copies: %u of %u bits read 1 in the plain "
+	    "ones, %u of %u in the complemented ones; console: %u bytes, %u bits undecided", k->ones_kept, k->ones, k->zeros_set, k->zeros,
+	    k->plain_ones, k->copy_bits, k->complement_ones, k->copy_bits, erhai_panic_console_len, erhai_panic_console_undecided);
+	return n < 0 ? 0 : (size_t)n < len ? (size_t)n : len - 1;
+}
+
+static void
+erhai_panic_record_init(void)
+{
+	uint64_t base = 0;
+	if (!PE_parse_boot_argn("erhai-panic-record", &base, sizeof(base)) || base == 0 || ml_psci_conduit != ML_PSCI_CONDUIT_SMC) {
+		return;
+	}
+	const vm_offset_t offset = base & PAGE_MASK;
+	const vm_offset_t va = ml_io_map(base - offset, round_page(ERHAI_PANIC_AREA + offset));
+	if (va == 0) {
+		printf("erhai-panic-record: %#llx does not map: off\n", base);
+		return;
+	}
+	volatile uint8_t *area = (volatile uint8_t *)(va + offset);
+	erhai_panic_retention(area, &erhai_panic_kept);
+	const bool intact = erhai_panic_record_vote(area, &erhai_panic_last, &erhai_panic_last_undecided);
+	erhai_panic_last_state = intact ? 1 : erhai_panic_last.magic == ERHAI_PANIC_MAGIC ? 2 : 0;
+	/* The console copies: voted, cut to their length, bytes that are not text read '?' */
+	uint32_t head[2];   /* struct erhai_panic_console's magic and len: the data goes straight to the static text */
+	(void)erhai_panic_vote(area + ERHAI_PANIC_CONSOLE_AT, ERHAI_PANIC_CONSOLE_BYTES, ERHAI_PANIC_CONSOLE_COPIES, sizeof(head),
+	    (uint8_t *)head);
+	if (head[0] == ERHAI_PANIC_CONSOLE_MAGIC) {
+		const uint32_t n = head[1] < ERHAI_PANIC_CONSOLE_BYTES - 8 ? head[1] : ERHAI_PANIC_CONSOLE_BYTES - 8;
+		erhai_panic_console_undecided = erhai_panic_vote(area + ERHAI_PANIC_CONSOLE_AT + 8, ERHAI_PANIC_CONSOLE_BYTES,
+		    ERHAI_PANIC_CONSOLE_COPIES, n, (uint8_t *)erhai_panic_console_text);
+		for (uint32_t i = 0; i < n; i++) {
+			const char ch = erhai_panic_console_text[i];
+			if (!((ch >= 0x20 && ch <= 0x7e) || ch == '\n' || ch == '\t' || ch == '\r')) {
+				erhai_panic_console_text[i] = '?';
+				erhai_panic_console_odd++;
+			}
+		}
+		erhai_panic_console_len = n;
+	}
+	erhai_panic_console_text[erhai_panic_console_len] = 0;
+	/* Cleared: a record of zeros, the canary, and console copies of zeros (each in its copy's encoding) */
+	const struct erhai_panic_record zero = {0};
+	erhai_panic_record_store(area, &zero);
+	for (uint32_t i = 0; i < ERHAI_PANIC_CANARY_BYTES; i++) {
+		area[ERHAI_PANIC_CANARY_AT + i] = i < ERHAI_PANIC_CANARY_BYTES / 2 ? 0xff : 0x00;
+	}
+	for (unsigned c = 0; c < ERHAI_PANIC_CONSOLE_COPIES; c++) {
+		for (uint32_t i = 0; i < ERHAI_PANIC_CONSOLE_BYTES; i++) {
+			area[ERHAI_PANIC_CONSOLE_AT + c * ERHAI_PANIC_CONSOLE_BYTES + i] = erhai_panic_encode(c, 0);
+		}
+	}
+	__builtin_arm_dsb(0xf);
+	erhai_panic_area = area;
+	char line[400];
+	erhai_panic_record_format(line, sizeof(line));
+	printf("erhai-panic-record: the previous boot's panic: %s\n", line);
+	erhai_panic_area_format(line, sizeof(line));
+	printf("erhai-panic-record: what the reset kept: %s\n", line);
+	printf("erhai-panic-record: the console before its reset: %u bytes, %u of them not text (machdep.sm8750_last_console)\n",
+	    erhai_panic_console_len, erhai_panic_console_odd);
+}
+STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, erhai_panic_record_init);
+
 static int
 sm8750_set_restart_reason(uint8_t reason, const char *who)
 {
@@ -1581,6 +1748,9 @@ sm8750_pe_halt_restart(unsigned int type)
 	const char *name = fn == SM8750_PSCI_SYSTEM_RESET ? "SYSTEM_RESET" : "SYSTEM_OFF";
 	erhai_reset_cause_set(panic_active() ? ERHAI_RESET_PANIC : fn == SM8750_PSCI_SYSTEM_RESET ? ERHAI_RESET_RESTART :
 	    ERHAI_RESET_POWER_OFF);
+	if (panic_active()) {
+		erhai_panic_console_save();   /* the panic log is in the console by now */
+	}
 	sm8750_restart_begin("PE_halt_restart", 0);
 	printf("erhai-psci-halt: PE_halt_restart(%u) at %llu ms: PSCI %s (0x%x) through %s, the restart reason as it is\n", type,
 	    sm8750_guard_uptime_ns() / NSEC_PER_MSEC, name, fn, ml_psci_conduit == ML_PSCI_CONDUIT_SMC ? "smc" : "hvc");

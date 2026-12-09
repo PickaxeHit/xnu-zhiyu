@@ -536,6 +536,7 @@ static uint8_t console_pstore_early[PSTORE_EARLY_BYTES];
 static uint32_t console_pstore_early_len;
 static bool console_pstore_wanted = true;
 static bool console_pstore_busy;
+static uint64_t console_pstore_total;         /* bytes appended since boot: console_pstore_mark */
 #if __arm64__
 static volatile const uint32_t *panel_reset_regs;
 #endif
@@ -564,6 +565,7 @@ console_pstore_append(const char *str, uint32_t len)
 	buf->size = MIN(buf->size + len, cap);
 	buf->start = pos;
 	__builtin_arm_dsb(0xf);
+	console_pstore_total += len;
 }
 
 static void
@@ -618,6 +620,43 @@ console_report_panel_reset(const char *phase)
 	}
 }
 #endif
+
+/*
+ * The pstore console ring's bytes the panic flow keeps across the reset (osfmk/arm64/machine_routines.c), since the boot chain
+ * rewrites this ring from its start at every boot. console_pstore_mark names the point the panic began; console_pstore_copy_since
+ * copies into DST, oldest first, the ring from BEFORE bytes ahead of MARK on, at most CAP bytes (the newest dropped), or without a
+ * mark the last CAP bytes. 0 without the ring.
+ */
+uint64_t
+console_pstore_mark(void)
+{
+	return console_pstore != NULL ? console_pstore_total : UINT64_MAX;
+}
+
+uint32_t
+console_pstore_copy_since(volatile uint8_t *dst, uint32_t cap, uint64_t mark, uint32_t before)
+{
+	volatile struct pstore_buffer *buf = console_pstore;
+	if (buf == NULL) {
+		return 0;
+	}
+	const uint32_t ring = console_pstore_cap, size = buf->size, start = buf->start;
+	if (size > ring || start > ring || (size < ring && start != size)) {
+		return 0;
+	}
+	const uint64_t total = console_pstore_total;
+	uint64_t want = mark <= total ? total - mark + before : cap;
+	want = want < size ? want : size;
+	const uint32_t n = want < cap ? (uint32_t)want : cap;
+	uint32_t pos = (uint32_t)((start + ring - want) % ring);
+	for (uint32_t i = 0; i < n; i++) {
+		dst[i] = buf->data[pos];
+		if (++pos == ring) {
+			pos = 0;
+		}
+	}
+	return n;
+}
 
 void
 console_pstore_init(void)

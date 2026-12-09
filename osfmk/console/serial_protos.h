@@ -88,6 +88,8 @@ extern bool enable_dklog_serial_output;
 
 void console_init(void);
 void console_pstore_init(void);
+uint64_t console_pstore_mark(void);
+uint32_t console_pstore_copy_since(volatile uint8_t *dst, uint32_t cap, uint64_t mark, uint32_t before);
 #if __arm64__
 void console_dump_boot_framebuffer(void);
 #endif

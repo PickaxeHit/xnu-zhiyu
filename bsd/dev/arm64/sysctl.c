@@ -4,6 +4,7 @@
 #include <sys/param.h>
 #include <sys/kernel.h>
 #include <sys/sysctl.h>
+#include <sys/kauth.h>
 
 #include <machine/machine_routines.h>
 
@@ -209,6 +210,60 @@ SYSCTL_PROC(_machdep, OID_AUTO, sm8750_last_reset,
     CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     0, 0, sysctl_erhai_last_reset, "A",
     "piano: how the last macOS session ended (erhai-reset-cause-sdam)");
+
+/* piano: the previous boot's panic string, kept across the reset (erhai-panic-record) */
+extern size_t erhai_panic_record_format(char *buf, size_t len);
+
+static int
+sysctl_erhai_last_panic SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2, oidp)
+	char buf[384];
+	size_t n = erhai_panic_record_format(buf, sizeof(buf));
+	return SYSCTL_OUT(req, buf, n + 1);
+}
+
+SYSCTL_PROC(_machdep, OID_AUTO, sm8750_last_panic,
+    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    0, 0, sysctl_erhai_last_panic, "A",
+    "piano: the previous boot's panic string, kept across the reset (erhai-panic-record)");
+
+/* piano: what the reset kept of the panic record's area: the canary and the cleared copies the previous boot left */
+extern size_t erhai_panic_area_format(char *buf, size_t len);
+
+static int
+sysctl_erhai_panic_area SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2, oidp)
+	char buf[320];
+	size_t n = erhai_panic_area_format(buf, sizeof(buf));
+	return SYSCTL_OUT(req, buf, n + 1);
+}
+
+SYSCTL_PROC(_machdep, OID_AUTO, erhai_panic_area,
+    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    0, 0, sysctl_erhai_panic_area, "A",
+    "piano: what the last reset kept of the panic record's area (erhai-panic-record)");
+
+/* piano: the console output from just before the previous boot's panic to its reset, kept across the reset with the record */
+extern const char *erhai_panic_console(uint32_t *len);
+
+static int
+sysctl_erhai_last_console SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2, oidp)
+	if (!kauth_cred_issuser(kauth_cred_get())) {
+		return EPERM;
+	}
+	uint32_t len = 0;
+	const char *text = erhai_panic_console(&len);
+	return SYSCTL_OUT(req, text, len + 1);
+}
+
+SYSCTL_PROC(_machdep, OID_AUTO, sm8750_last_console,
+    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    0, 0, sysctl_erhai_last_console, "A",
+    "piano: the console output from just before the previous boot's panic to its reset, '?' for bytes that are not text (root)");
 
 /* piano (k27 0069): a restart has begun (the boot guard no longer writes the restart reason); PE_halt_restart through PSCI */
 extern void sm8750_restart_begin(const char *who, int wait);

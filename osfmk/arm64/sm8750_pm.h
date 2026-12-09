@@ -11,6 +11,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <stdarg.h>
 
 #ifdef MACH_KERNEL_PRIVATE
 #include <arm/cpu_data_internal.h>
@@ -97,6 +98,11 @@ int sm8750_sdam_write8_now(uint16_t ppid, uint8_t reg, uint8_t val);
 /* How the last session ended (erhai_reset_cause.h): a reset path's cause just before its reset; machdep.sm8750_last_reset. */
 void erhai_reset_cause_set(uint8_t cause);
 size_t erhai_reset_cause_format(char *buf, size_t len);
+/* The panic string kept across the reset (erhai-panic-record): written from the panic flow, read into a line for the sysctl. */
+void erhai_panic_record_write(unsigned long caller, const char *fmt, va_list *args);
+size_t erhai_panic_record_format(char *buf, size_t len);
+size_t erhai_panic_area_format(char *buf, size_t len);
+const char *erhai_panic_console(uint32_t *len);
 __END_DECLS
 
 #define SM8750_WAKE_NONE         0
