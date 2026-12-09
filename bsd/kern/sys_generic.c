@@ -698,9 +698,57 @@ write_internal(struct proc *p, int fd, user_addr_t buf, user_size_t nbyte,
 	return writev_internal(p, fd, uio, flags, puguard, retval);
 }
 
+/* stdio-log=NAME: the console shows, line by line, what processes named NAME write to stdout and stderr, and (kern_exec.c,
+ * kern_exit.c) when they start and how they end. For the boot steps whose output has no other way off the device before the
+ * desktop is up, such as launchd's mount phases (apfs_boot_util). */
+int native_stdio_log_match(proc_t);
+int
+native_stdio_log_match(proc_t p)
+{
+	static char name[MAXCOMLEN + 1];
+	static int state = -1;
+	if (state < 0) {
+		state = PE_parse_boot_arg_str("stdio-log", name, sizeof(name)) && name[0];
+	}
+	return state > 0 && !strncmp(p->p_comm, name, sizeof(name));
+}
+
+static void
+native_stdio_log_write(proc_t p, int fd, user_addr_t data, user_size_t bytes)
+{
+	char line[201];
+	size_t total = bytes < 8192 ? (size_t)bytes : 8192, done = 0, used = 0;
+	while (done < total) {
+		char chunk[256];
+		size_t n = total - done < sizeof(chunk) ? total - done : sizeof(chunk);
+		if (copyin(data + done, chunk, n) != 0) {
+			break;
+		}
+		for (size_t i = 0; i < n; i++) {
+			bool end = chunk[i] == '\n' || chunk[i] == '\r';
+			if (!end) {
+				line[used++] = chunk[i];
+			}
+			if ((end && used) || used == sizeof(line) - 1) {
+				line[used] = 0;
+				printf("fd%d: pid %d %s: %s\n", fd, proc_getpid(p), p->p_comm, line);
+				used = 0;
+			}
+		}
+		done += n;
+	}
+	if (used) {
+		line[used] = 0;
+		printf("fd%d: pid %d %s: %s\n", fd, proc_getpid(p), p->p_comm, line);
+	}
+}
+
 int
 write_nocancel(struct proc *p, struct write_nocancel_args *uap, user_ssize_t *retval)
 {
+	if ((uap->fd == 1 || uap->fd == 2) && uap->nbyte && native_stdio_log_match(p)) {
+		native_stdio_log_write(p, uap->fd, uap->cbuf, uap->nbyte);
+	}
 #if defined(BCM2837)
 	/* bring-up diagnostic (boot-arg stderr-log=1): show what processes write to stdout/stderr (dyld and daemon error messages) */
 	{

@@ -2790,7 +2790,8 @@ cleanup_rosetta_fp:
 			PE_parse_boot_argn("exec-log", &value, sizeof(value));
 			exec_log = value;
 		}
-		if (exec_log) {
+		extern int native_stdio_log_match(proc_t);
+		if (exec_log || native_stdio_log_match(p)) {
 			printf("exec: pid %d %s\n", proc_getpid(p), p->p_comm);
 		}
 	}
@@ -8032,10 +8033,6 @@ extern int native_verified_block_volume_device(const char *, dev_t *, char *, si
 #if defined(XNU_OWNER_BOOT_MANIFEST) && XNU_OWNER_BOOT_MANIFEST
 extern int native_owner_publish_boot_manifest(dev_t, const char *, dev_t, const char *);
 #endif
-#if defined(XNU_OWNER_CACHE_STARTUP) && XNU_OWNER_CACHE_STARTUP
-extern void commpage_update_dyld_flags(uint64_t);
-volatile uint64_t native_owner_cache_dyld_flags = 0;
-#endif
 extern int native_verified_block_root_authorized(dev_t);
 volatile int native_owner_cache_stage = 0;
 volatile int native_owner_cache_status = -1;
@@ -8046,7 +8043,6 @@ volatile int native_owner_cache_root_recheck = 0;
 volatile uint64_t native_owner_cache_actual_mount_flags = 0;
 volatile uintptr_t native_owner_cache_original_root = 0;
 volatile uintptr_t native_owner_cache_current_root = 0;
-volatile int native_owner_cache_native_union = 0;
 volatile dev_t native_owner_cache_selected_device = NODEV;
 volatile dev_t native_owner_cache_mounted_device = NODEV;
 char native_owner_cache_device_path[64];
@@ -8072,10 +8068,9 @@ native_owner_root_volume_uuid(mount_t mp, uuid_string_t text)
 	return 1;
 }
 
-/* The SystemOS volume UUID the boot loader read from the SystemOS image: /chosen/owner-systemos-uuid (scripts/run-macos-vm.py). */
-int native_owner_systemos_volume_uuid(uuid_string_t);
-int
-native_owner_systemos_volume_uuid(uuid_string_t text)
+/* The system disk's Preboot volume, which holds the OS cryptex and its dyld shared cache: /chosen/owner-preboot-uuid. */
+static int
+native_owner_preboot_volume_uuid(uuid_string_t text)
 {
 	static uuid_string_t cached;
 	DTEntry chosen;
@@ -8084,7 +8079,7 @@ native_owner_systemos_volume_uuid(uuid_string_t text)
 	uuid_t parsed;
 	if (!cached[0]) {
 		if (SecureDTLookupEntry(0, "/chosen", &chosen) != kSuccess ||
-		    SecureDTGetProperty(chosen, "owner-systemos-uuid", &value, &size) != kSuccess ||
+		    SecureDTGetProperty(chosen, "owner-preboot-uuid", &value, &size) != kSuccess ||
 		    size != sizeof(uuid_string_t) || ((const char *)value)[size - 1] || uuid_parse(value, parsed)) {
 			return 0;
 		}
@@ -8098,17 +8093,15 @@ static int
 native_owner_cache_prepare(proc_t p, user_addr_t scratch, user_addr_t *envp)
 {
 	uuid_string_t volume;
-#if defined(XNU_OWNER_UNION_SYSTEMOS) && XNU_OWNER_UNION_SYSTEMOS
-#if !CONFIG_UNION_MOUNTS
-#error The owner composition requires the original native union-mount implementation
-#endif
-	const char *mountpoint = "/";
-#else
-	const char *mountpoint = "/private/preboot";
-#endif
-#if !defined(XNU_OWNER_UNION_SYSTEMOS) || !XNU_OWNER_UNION_SYSTEMOS
-	const char *environment = "DYLD_SHARED_CACHE_DIR=/private/preboot/System/Library/Caches/com.apple.dyld";
-#endif
+	/* The Preboot volume read-only where macOS mounts it, before launchd: the System volume's /System/Cryptexes/OS link and the
+	 * shared region's allowed cache directories (vm_unix.c scdir_path) lead there. As on a Mac, dyld's libignition runs in every
+	 * process: after launchd it opens /System/Cryptexes/OS, and dyld looks there for a library not on the System volume. In
+	 * launchd, the first process to map the shared cache, libignition finds Preboot mounted already and no boot group in it
+	 * with a cryptex to graft (the cryptexes lie unpacked under Cryptexes/), so launchd is told where the cache is. With the OS
+	 * cryptex laid over the System volume, Preboot's Cryptexes/OS is a link to / and the same directory is the System
+	 * volume's. */
+	const char *mountpoint = "/System/Volumes/Preboot";
+	const char *environment = "DYLD_SHARED_CACHE_DIR=/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld";
 	vnode_t original_os_root = rootvnode;
 	native_owner_cache_original_root = (uintptr_t)original_os_root;
 	mount_t root_mount = vnode_mount(original_os_root);
@@ -8124,26 +8117,16 @@ native_owner_cache_prepare(proc_t p, user_addr_t scratch, user_addr_t *envp)
 	uint64_t mount_flags = MNT_RDONLY;
 	uint16_t mount_mode = 1;
 	uint32_t anonymous_owner = 99;
-#if !defined(XNU_OWNER_UNION_SYSTEMOS) || !XNU_OWNER_UNION_SYSTEMOS
-#if defined(XNU_OWNER_CRYPTEX_FILES) && XNU_OWNER_CRYPTEX_FILES
-	const char *fallback = "DYLD_FALLBACK_LIBRARY_PATH=/private/preboot/usr/lib";
-	user64_addr_t environment_vector[3] = {scratch + 0x400, scratch + 0x600, USER_ADDR_NULL};
-#else
 	user64_addr_t environment_vector[2] = {scratch + 0x400, USER_ADDR_NULL};
-#endif
-#endif
 	struct mount_args request = {.type = scratch + 0x100, .path = scratch + 0x120,
 	    .flags = MNT_RDONLY, .data = scratch + 0x200};
 	request.flags = (int)mount_flags;
-#if defined(XNU_OWNER_UNION_SYSTEMOS) && XNU_OWNER_UNION_SYSTEMOS
-	request.flags |= MNT_UNION;
-#endif
 	if (device_vnode) vnode_put(device_vnode);
 	root_authorized = (vfs_flags(root_mount) & MNT_RDONLY) && root_device != NODEV &&
 	    native_verified_block_root_authorized(root_device);
 	if (!root_authorized) goto done;
 	native_owner_cache_stage = 1;
-	if (!native_owner_systemos_volume_uuid(volume) ||
+	if (!native_owner_preboot_volume_uuid(volume) ||
 	    !native_verified_block_volume_device(volume, &selected, device_path,
 	    sizeof(device_path))) goto done;
 	strlcpy(native_owner_cache_device_path, device_path, sizeof(native_owner_cache_device_path));
@@ -8175,33 +8158,22 @@ native_owner_cache_prepare(proc_t p, user_addr_t scratch, user_addr_t *envp)
 	native_owner_cache_readonly = readonly;
 	native_owner_cache_actual_mount_flags = vfs_flags(cache_mount);
 	native_owner_cache_current_root = (uintptr_t)rootvnode;
-	int native_union = (cache_mount->mnt_flag & MNT_UNION) &&   /* vfs_flags hides it on this mount (kpi_vfs.c) */
-	    vnode_mountedhere(original_os_root) == cache_mount && rootvnode == mounted_root;
-	native_owner_cache_native_union = native_union;
 	cache_authorized = readonly && actual == selected &&
 	    !strcmp(vfs_statfs(cache_mount)->f_fstypename, "apfs") && native_verified_block_root_authorized(actual);
-#if defined(XNU_OWNER_UNION_SYSTEMOS) && XNU_OWNER_UNION_SYSTEMOS
-	cache_authorized = cache_authorized && native_union;
-#endif
 	if (!cache_authorized) { error = EAUTH; goto done; }
 	native_owner_cache_stage = 5;
 	/*
-	 * The SystemOS volume stands in for the OS cryptex macOS grafts into its root, and holds the dyld shared cache every process
-	 * maps. A system mount, as vfs_switch_root makes a root it moves aside: shutdown's vfs_unmountall(TRUE) leaves it, and
-	 * vfs_unmountall(FALSE) unmounts it once proc_shutdown(FALSE) has suspended init. Unmounted before, a page of the cache that
-	 * launchd or a driver extension still needs faults on a reclaimed vnode: SIGBUS, and for launchd "initproc exited".
+	 * The Preboot volume holds the dyld shared cache every process maps, in the OS cryptex that macOS grafts into its root but
+	 * launchd maps here from the volume itself (macOS's own Preboot mount is an ordinary one: vfs_syscalls.c,
+	 * KERNEL_MOUNT_PREBOOTVOL). A system mount, as vfs_switch_root makes a root it moves aside: shutdown's vfs_unmountall(TRUE)
+	 * leaves it, and vfs_unmountall(FALSE) unmounts it once proc_shutdown(FALSE) has suspended init. Unmounted before, a page of
+	 * the cache that launchd or a driver extension still needs faults on a reclaimed vnode: SIGBUS, and for launchd "initproc
+	 * exited".
 	 */
 	vfs_setmntsystem(cache_mount);
-#if !defined(XNU_OWNER_UNION_SYSTEMOS) || !XNU_OWNER_UNION_SYSTEMOS
 	if ((error = copyout(environment, environment_vector[0], strlen(environment) + 1)) != 0 ||
 	    (error = copyout(environment_vector, scratch + 0x500, sizeof(environment_vector))) != 0) goto done;
-#if defined(XNU_OWNER_CRYPTEX_FILES) && XNU_OWNER_CRYPTEX_FILES
-	if ((error = copyout(fallback, scratch + 0x600, strlen(fallback) + 1)) != 0) goto done;
-#endif
 	*envp = scratch + 0x500;
-#else
-	*envp = USER_ADDR_NULL;
-#endif
 	native_owner_cache_stage = 6;
 done:
 	if (mounted_root) vnode_put(mounted_root);
@@ -8213,15 +8185,6 @@ done:
 	if (!error && cache_authorized && root_recheck &&
 	    (!native_owner_root_volume_uuid(root_mount, root_uuid) ||
 	    !native_owner_publish_boot_manifest(root_device, root_uuid, selected, volume))) error = EAUTH;
-#endif
-#if defined(XNU_OWNER_CACHE_STARTUP) && XNU_OWNER_CACHE_STARTUP
-	if (!error && cache_authorized && root_recheck) {
-		/* Original dyld bit 3 selects no ignition; the owner chain and actual
-		 * readonly mounts above supply image authentication in this mode. */
-		dyld_flags |= UINT64_C(8);
-		commpage_update_dyld_flags(dyld_flags);
-		native_owner_cache_dyld_flags = dyld_flags;
-	}
 #endif
 	native_owner_cache_authorized = cache_authorized;
 	native_owner_cache_status = error;
@@ -8358,8 +8321,8 @@ native_staged_apps_prepare(proc_t p, user_addr_t scratch)
  * MOUNT/.TemporaryItems, which no daemon's Sandbox profile allows), and realpath(3) turns a path that names a volume's root into its
  * mount point, so no firmlink may target the volume's root (opendirectoryd's PlistFile then found no "/private/var" in its node path). */
 
-/* k27 (k27-firmlinks, default on): macOS's firmlinks of the System volume into the Data volume (/usr/share/firmlinks): the SystemOS volume
- * (scripts/make-macos-systemos.sh) has empty directories for them. Set after the Data mount: a lookup goes on in the target
+/* k27 (k27-firmlinks, default on): macOS's firmlinks of the System volume into the Data volume (/usr/share/firmlinks): Apple's System
+ * volume has empty directories for them. Set after the Data mount: a lookup goes on in the target
  * (vfs_lookup.c), a path reads back with the source's, and the entries stay directories (macOS 27's Sandbox profiles allow the ancestors
  * of their paths as directories). A source that is no directory is left alone. native_owner_firmlinks has a bit per entry set. Off,
  * nothing under /private, /Library, /Users, ... is reachable. */
@@ -8401,7 +8364,7 @@ native_owner_firmlinks_prepare(void)
 /* The project image: the board project's own userland (GPU plugin, services, tools, firmware files) in a read-only APFS volume that the
  * boot bundle carries next to the kernel collection and the trust cache that names its code, so the three always change together and
  * a new bundle never depends on files an earlier one left in the Data volume. Only with boot-arg project-image=1, which the image
- * builder sets when the bundle has one. The volume (found by its UUID, as the SystemOS one) is mounted read-only below the Data
+ * builder sets when the bundle has one. The volume (found by its UUID, as the Preboot one) is mounted read-only below the Data
  * volume's private/var/db, and each directory its /.project-mounts names (one path per line) is shown read-only over the directory of
  * the same path: below "/" for a path that begins with System/ (the sealed system's launchd job directories, which nothing writes), as
  * a union view that adds the image's names to the system's; below the Data volume's root for every other, replacing it outright. The
@@ -8616,7 +8579,7 @@ native_owner_data_prepare(proc_t p, user_addr_t scratch)
 	    strcmp(vfs_statfs(data_mount)->f_fstypename, "apfs")) error = EINVAL;
 	if (!error) native_owner_data_stage = 4;
 	/* macOS mounts its Data volume by role, which makes it a system mount (vfs_syscalls.c, KERNEL_MOUNT_DATAVOL): kept until init
-	 * is suspended at shutdown, like the SystemOS volume above. */
+	 * is suspended at shutdown, like the Preboot volume above. */
 	if (!error) vfs_setmntsystem(data_mount);
 	if (!error) native_staged_apps_prepare(p, scratch);   /* /private/var is still the OS volume's */
 	if (!error) native_owner_firmlinks_prepare();
@@ -8784,10 +8747,12 @@ load_init_program(proc_t p)
 #if DEVELOPMENT || DEBUG
 	user_addr_t init_envp = USER_ADDR_NULL;
 #if defined(XNU_OWNER_CACHE_MOUNT) && XNU_OWNER_CACHE_MOUNT
-	boot_progress_stage("SystemOS mount enter");
+	boot_progress_stage("Preboot mount enter");
 	int cache_error = native_owner_cache_prepare(p, (user_addr_t)scratch_addr, &init_envp);
-	boot_progress_stage("SystemOS mount returned");
-	if (cache_error) panic("offline owner SystemOS mount failed: %d", cache_error);
+	boot_progress_stage("Preboot mount returned");
+	printf("owner: Preboot %s at /System/Volumes/Preboot: %d (stage %d)\n", native_owner_cache_device_path, cache_error,
+	    native_owner_cache_stage);
+	if (cache_error) panic("offline owner Preboot mount failed: %d", cache_error);
 #endif
 #if defined(XNU_OWNER_DATA_MOUNT) && XNU_OWNER_DATA_MOUNT
 	boot_progress_stage("Data mount enter");

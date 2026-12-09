@@ -2363,8 +2363,10 @@ proc_exit(proc_t p)
 	exitval = p->p_xstat;
 	/* UniXNU virt boards: exec-log=1 also reports every exit with its wait status. */
 	{
+		extern int native_stdio_log_match(proc_t);
 		int exec_log = 0;
-		if (PE_parse_boot_argn("exec-log", &exec_log, sizeof(exec_log)) && exec_log) {
+		PE_parse_boot_argn("exec-log", &exec_log, sizeof(exec_log));
+		if (exec_log || native_stdio_log_match(p)) {
 			os_reason_t reason = p->p_exit_reason;
 			if (reason != OS_REASON_NULL) {
 				char *desc = exit_reason_get_string_desc(reason);

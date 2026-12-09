@@ -1159,9 +1159,9 @@ lookup_handle_found_vnode(struct nameidata *ndp, struct componentname *cnp, int 
 #if CONFIG_FIRMLINKS
 	/*
 	 * A firmlink source found by the filesystem (a name cache hit has already switched): on macOS APFS returns the target,
-	 * here (k27, kern_exec.c native_owner_firmlinks: the SystemOS volume's /Library, /Users, ... into the Data volume) the
-	 * source is a plain directory of the read-only union root, so switch to the target as cache_lookup_path does. Not for
-	 * the last component of a delete or rename, which works on the name in its directory.
+	 * here (kern_exec.c native_owner_firmlinks: the System volume's /Library, /Users, ... into the Data volume) the source
+	 * is a plain directory of the read-only root, so switch to the target as cache_lookup_path does. Not for the last
+	 * component of a delete or rename, which works on the name in its directory.
 	 */
 	if (dp->v_fmlink && dp->v_type == VDIR && !(cnp->cn_flags & CN_FIRMLINK_NOFOLLOW) &&
 	    !((cnp->cn_flags & ISLASTCN) && (cnp->cn_nameiop == DELETE || cnp->cn_nameiop == RENAME))) {
@@ -1736,9 +1736,9 @@ lookup_error:
 #if CONFIG_UNION_MOUNTS
 		/*
 		 * A name missing from a read-only union layer is looked up in the covered one for a create too (EJUSTRETURN: the
-		 * layer would let it be created but cannot): the owner chain's SystemOS volume over the OS volume at "/" otherwise
-		 * fails mkdir("/dev") with EROFS instead of EEXIST, and xpcproxy's mkpath_np of a job's StandardErrorPath
-		 * directory (kernelmanagerd's /dev/console) with it, so kernelmanagerd never runs.
+		 * layer would let it be created but cannot). Otherwise a create of a name the covered directory has, below one of
+		 * the read-only union views kern_exec.c mounts (native_project_view, native_staged_apps_prepare), fails with EROFS
+		 * instead of EEXIST, and mkpath_np of an existing directory with it.
 		 */
 		if ((error == ENOENT || (error == EJUSTRETURN && dp->v_mount != NULL && vfs_isrdonly(dp->v_mount))) &&
 		    (dp->v_mount != NULL) &&
@@ -1748,9 +1748,8 @@ lookup_error:
 			error = lookup_traverse_union(tdp, &dp, ctx);
 			if (error == 0 && dp->v_mount == tdp->v_mount) {
 				/*
-				 * The directory's path in the covered mount led back into this one (the owner chain's SystemOS volume over
-				 * the OS volume at "/": the OS volume's /System/Library/Frameworks/X.framework links to
-				 * /System/Cryptexes/OS/..., which is "/" again), so the lookup would retry the same directory forever.
+				 * The directory's path in the covered mount led back into this one (a symbolic link of the covered mount
+				 * into the union view), so the lookup would retry the same directory forever.
 				 */
 				vnode_put(dp);
 				error = ENOENT;
@@ -1937,19 +1936,16 @@ lookup_traverse_union(vnode_t dvp, vnode_t *new_dvp, vfs_context_t ctx)
 	error = namei(&nd);
 	if (error == 0 && nd.ni_vp->v_mount == dvp->v_mount) {
 		/*
-		 * The path in the covered mount led back into this one (the owner chain's SystemOS volume over the OS volume at "/":
-		 * the OS volume's /System/Cryptexes/App links to /System/Volumes/Preboot/Cryptexes/App, which only the SystemOS volume
-		 * has), so there is no underlying directory: a readdir that went on with this vnode would read the same directory again
-		 * from offset 0 forever (Safari's CFBundle scan of its own bundle never returned), as a lookup would retry it.
+		 * The path in the covered mount led back into this one (a symbolic link of the covered mount into the union view), so
+		 * there is no underlying directory: a readdir that went on with this vnode would read the same directory again from
+		 * offset 0 forever, as a lookup would retry it.
 		 */
 		vnode_put(nd.ni_vp);
 		error = ENOENT;
 	} else if (error == 0 && nd.ni_vp->v_type != VDIR) {
 		/*
-		 * The covered mount has no directory there, only a symbolic link: the OS volume's
-		 * /System/Library/PrivateFrameworks/Safari.framework links to /System/Cryptexes/OS/..., a directory of the SystemOS
-		 * volume. getdirentries64 then failed with EINVAL after the upper entries, so CFBundle could not create the bundle
-		 * (bundleWithIdentifier: nil, Safari crashed at launch) and lookups below it failed with ENOTDIR.
+		 * The covered mount has no directory there, only a symbolic link: getdirentries64 would fail with EINVAL after the
+		 * upper entries, and lookups below it with ENOTDIR.
 		 */
 		vnode_put(nd.ni_vp);
 		error = ENOENT;
@@ -2623,9 +2619,7 @@ unionget:
 	if (error == ENOENT && (mp->mnt_flag & MNT_UNION) && mp->mnt_vnodecovered != NULLVP) {
 		/*
 		 * Match vnode_getfromid() (bsd/vfs/vfs_syscalls.c): if the fileid
-		 * is not on a union mount, check the mounted-on volume (needed
-		 * when union-hide-lower=1 reports the upper mount's fsid for files
-		 * on the covered lower root volume).
+		 * is not on a union mount, check the mounted-on volume.
 		 */
 		struct mount *tmp = mp;
 		mp = vnode_mount(tmp->mnt_vnodecovered);

@@ -2661,10 +2661,6 @@ vnode_rele_ext(vnode_t vp, int fmode, int dont_reenter)
 }
 
 
-#if defined(XNU_VM_GUEST)   /* the piano's k27, VM and native alike: the union root, not the VM */
-uint32_t vnode_rele_dead_past_zero;
-#endif
-
 void
 vnode_rele_internal(vnode_t vp, int fmode, int dont_reenter, int locked)
 {
@@ -2681,20 +2677,6 @@ vnode_rele_internal(vnode_t vp, int fmode, int dont_reenter, int locked)
 #endif
 	/* Enable atomic ops on v_usecount without the vnode lock */
 	old_usecount = os_atomic_dec_orig(&vp->v_usecount, relaxed);
-#if defined(XNU_VM_GUEST)
-	if (old_usecount < 1 && vp->v_type == VBAD) {
-		/*
-		 * A reclaimed vnode a child still names as its parent across mounts: the union of the SystemOS
-		 * volume over / (patches 0015/0023/0024) gives vnodes of / parents on the SystemOS mount, which
-		 * the halt's forced unmount reclaims first, dropping its references; reclaiming the child then
-		 * releases the parent once more (vnode_update_identity). Nothing holds the dead vnode: put the
-		 * count back and carry on rather than panic in the middle of the shutdown.
-		 */
-		os_atomic_inc(&vp->v_usecount, relaxed);
-		os_atomic_inc(&vnode_rele_dead_past_zero, relaxed);   /* for the host rig (gpeek) */
-		goto done;
-	}
-#endif
 	if (old_usecount < 1) {
 		/*
 		 * Because we allow atomic ops on usecount (in lookup only, under
@@ -4905,8 +4887,6 @@ again:
 	return error;
 }
 
-uint32_t virt_union_visflags(mount_t mp);
-
 /*
  * Do a sysctl by fsid.
  */
@@ -5059,7 +5039,7 @@ sysctl_vfs_ctlbyfsid(__unused struct sysctl_oid *oidp, void *arg1, int arg2,
 			struct user64_statfs *sfs = &sfsbuf->osfs64;
 
 			bzero(sfs, sizeof(*sfs));
-			sfs->f_flags = virt_union_visflags(mp);
+			sfs->f_flags = mp->mnt_flag & MNT_VISFLAGMASK;
 			sfs->f_type = (short)mp->mnt_vtable->vfc_typenum;
 			sfs->f_bsize = (user64_long_t)sp->f_bsize;
 			sfs->f_iosize = (user64_long_t)sp->f_iosize;
@@ -5080,7 +5060,7 @@ sysctl_vfs_ctlbyfsid(__unused struct sysctl_oid *oidp, void *arg1, int arg2,
 			long temp;
 
 			bzero(sfs, sizeof(*sfs));
-			sfs->f_flags = virt_union_visflags(mp);
+			sfs->f_flags = mp->mnt_flag & MNT_VISFLAGMASK;
 			sfs->f_type = (short)mp->mnt_vtable->vfc_typenum;
 
 			/*
@@ -13530,47 +13510,4 @@ bool
 vnode_isappendonly(vnode_t vp)
 {
 	return os_atomic_load(&vp->v_ext_flag, relaxed) & VE_APPENDONLY;
-}
-
-/*
- * Bring-up (boot-arg union-hide-lower=1): the owner chain union-mounts the SystemOS volume over the OS volume at "/", so files under "/"
- * come from two APFS volumes with two device ids. CoreServices expects one device per mount point and aborts on a device id that no
- * mount lists. The mount whose root vnode another mount covers reports the covering mount's device id and statfs.
- */
-mount_t
-virt_union_top(mount_t mp)
-{
-	uint32_t enabled = 0;
-	vnode_t rvp = NULLVP;
-	mount_t top = mp;
-
-	if (mp == NULL || !PE_parse_boot_argn("union-hide-lower", &enabled, sizeof(enabled)) || !enabled) {
-		return mp;
-	}
-	if (VFS_ROOT(mp, &rvp, vfs_context_current()) == 0) {
-		if (rvp->v_mountedhere != NULL) {
-			top = rvp->v_mountedhere;
-		}
-		vnode_put(rvp);
-	}
-	return top;
-}
-
-/*
- * The statfs flags of mp (boot-arg union-hide-lower=1): the mount over the root volume's root vnode stands in for the root volume, so
- * it reports MNT_ROOTFS too. fseventsd makes its global disk logger only on the volume whose f_flags has it; without one it never
- * finishes starting, and every FSEvents client (syspolicyd, so authd and loginwindow's first-session cleanup) waits minutes on it.
- */
-uint32_t
-virt_union_visflags(mount_t mp)
-{
-	uint32_t enabled = 0;
-	uint32_t flags = mp->mnt_flag & MNT_VISFLAGMASK;
-	vnode_t covered = mp->mnt_vnodecovered;
-
-	if (covered != NULLVP && (covered->v_flag & VROOT) && covered->v_mount != NULL && (covered->v_mount->mnt_flag & MNT_ROOTFS) &&
-	    PE_parse_boot_argn("union-hide-lower", &enabled, sizeof(enabled)) && enabled) {
-		flags |= MNT_ROOTFS;
-	}
-	return flags;
 }

@@ -237,8 +237,6 @@ attrlist_pack_variable(struct _attrlist_buf *ab, const void *source, ssize_t cou
 	attrlist_pack_variable2(ab, source, count, NULL, 0);
 }
 
-extern mount_t virt_union_top(mount_t mp);
-
 /*
  * Attempt to pack a string. This is a special case of a variable width attribute.
  *
@@ -1771,9 +1769,6 @@ attr_pack_common(vfs_context_t ctx, mount_t mp, vnode_t vp, struct attrlist *alp
 			ATTR_PACK4((*abp),
 			    mp->mnt_vfsstat.f_fsid.val[0]);
 			abp->actual.commonattr |= ATTR_CMN_DEVID;
-		} else if (vp && virt_union_top(vp->v_mount) != vp->v_mount) {
-			ATTR_PACK4((*abp), virt_union_top(vp->v_mount)->mnt_vfsstat.f_fsid.val[0]);
-			abp->actual.commonattr |= ATTR_CMN_DEVID;
 		} else if (VATTR_IS_ACTIVE(vap, va_fsid) && VATTR_IS_SUPPORTED(vap, va_fsid)) {
 			ATTR_PACK4((*abp), vap->va_fsid);
 			abp->actual.commonattr |= ATTR_CMN_DEVID;
@@ -1792,9 +1787,6 @@ attr_pack_common(vfs_context_t ctx, mount_t mp, vnode_t vp, struct attrlist *alp
 		if (mp) { /* caller needs real fsid */
 			ATTR_PACK8((*abp),
 			    mp->mnt_vfsstat.f_fsid);
-			abp->actual.commonattr |= ATTR_CMN_FSID;
-		} else if (vp && virt_union_top(vp->v_mount) != vp->v_mount) {
-			ATTR_PACK8((*abp), virt_union_top(vp->v_mount)->mnt_vfsstat.f_fsid);
 			abp->actual.commonattr |= ATTR_CMN_FSID;
 		} else if (VATTR_IS_SUPPORTED(vap, va_fsid64)) {
 			ATTR_PACK8((*abp), vap->va_fsid64);

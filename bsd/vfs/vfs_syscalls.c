@@ -3719,30 +3719,6 @@ quotactl(__unused proc_t p, __unused struct quotactl_args *uap, __unused int32_t
 }
 #endif /* QUOTA */
 
-extern mount_t virt_union_top(mount_t mp);
-extern uint32_t virt_union_visflags(mount_t mp);
-
-/*
- * CoreServices' FSNodeServer_PreWarmVolumeCache registers statfs64("/System/Volumes/Preboot/") as a second volume and aborts when its
- * device id equals the boot volume's. Here Preboot is an empty directory of the root volume, not a mount: statfs64 reports it missing
- * (boot-arg union-hide-lower=1), which that code skips.
- */
-static bool
-virt_preboot_hidden(vnode_t vp)
-{
-	uint32_t enabled = 0;
-	char path[128];
-	int length = sizeof(path);
-
-	if (!PE_parse_boot_argn("union-hide-lower", &enabled, sizeof(enabled)) || !enabled) {
-		return false;
-	}
-	if (vn_getpath(vp, path, &length) != 0) {
-		return false;
-	}
-	return strncmp(path, "/System/Volumes/Preboot", 23) == 0 && (path[23] == '\0' || path[23] == '/');
-}
-
 static int
 statfs_internal(proc_t p, struct mount *mp, user_addr_t bufp)
 {
@@ -3789,7 +3765,7 @@ statfs(proc_t p, struct statfs_args *uap, __unused int32_t *retval)
 		return error;
 	}
 	vp = nd.ni_vp;
-	mp = virt_union_top(vp->v_mount);
+	mp = vp->v_mount;
 	nameidone(&nd);
 
 	error = statfs_internal(p, mp, uap->buf);
@@ -3818,7 +3794,7 @@ fstatfs(proc_t p, struct fstatfs_args *uap, __unused int32_t *retval)
 
 	AUDIT_ARG(vnpath_withref, vp, ARG_VNODE1);
 
-	mp = virt_union_top(vp->v_mount);
+	mp = vp->v_mount;
 	if (!mp) {
 		error = EBADF;
 		goto out_vnode;
@@ -3854,7 +3830,7 @@ vfs_get_statfs64(struct mount *mp, struct statfs64 *sfs)
 	sfs->f_fsid = vsfs->f_fsid;
 	sfs->f_owner = vsfs->f_owner;
 	sfs->f_type = mp->mnt_vtable->vfc_typenum;
-	sfs->f_flags = virt_union_visflags(mp);
+	sfs->f_flags = mp->mnt_flag & MNT_VISFLAGMASK;
 	sfs->f_fssubtype = vsfs->f_fssubtype;
 	sfs->f_flags_ext = vfs_getextflags(mp);
 	vfs_getfstypename(mp, sfs->f_fstypename, MFSTYPENAMELEN);
@@ -3897,13 +3873,8 @@ statfs64(__unused struct proc *p, struct statfs64_args *uap, __unused int32_t *r
 		goto out;
 	}
 	vp = ndp->ni_vp;
-	mp = virt_union_top(vp->v_mount);
+	mp = vp->v_mount;
 	nameidone(ndp);
-	if (virt_preboot_hidden(vp)) {
-		vnode_put(vp);
-		error = ENOENT;
-		goto out;
-	}
 
 #if CONFIG_MACF
 	error = mac_mount_check_stat(ctxp, mp);
@@ -3960,7 +3931,7 @@ fstatfs64(__unused struct proc *p, struct fstatfs64_args *uap, __unused int32_t 
 
 	AUDIT_ARG(vnpath_withref, vp, ARG_VNODE1);
 
-	mp = virt_union_top(vp->v_mount);
+	mp = vp->v_mount;
 	if (!mp) {
 		error = EBADF;
 		goto out;
@@ -4002,29 +3973,6 @@ struct getfsstat_struct {
 };
 
 
-/*
- * Bring-up (boot-arg union-hide-lower=1): the owner chain union-mounts the SystemOS volume over the OS volume at "/", so getfsstat
- * lists two mounts on "/". CoreServices' FileIDTree identifies a volume by the device id of its mount point, which is the upper
- * mount's for both, and aborts ("volume for device id already exists"). The mount whose root vnode another mount covers is left out
- * of getfsstat, the way a single volume at "/" looks on a real system.
- */
-static bool
-virt_union_lower_hidden(mount_t mp, vfs_context_t ctx)
-{
-	uint32_t enabled = 0;
-	vnode_t rvp = NULLVP;
-	bool hidden = false;
-
-	if (!PE_parse_boot_argn("union-hide-lower", &enabled, sizeof(enabled)) || !enabled) {
-		return false;
-	}
-	if (VFS_ROOT(mp, &rvp, ctx) == 0) {
-		hidden = rvp->v_mountedhere != NULL;
-		vnode_put(rvp);
-	}
-	return hidden;
-}
-
 static int
 getfsstat_callback(mount_t mp, void * arg)
 {
@@ -4033,9 +3981,6 @@ getfsstat_callback(mount_t mp, void * arg)
 	int error, my_size;
 	vfs_context_t ctx = vfs_context_current();
 
-	if (virt_union_lower_hidden(mp, ctx)) {
-		return VFS_RETURNED;
-	}
 	if (fstp->sfsp && fstp->count < fstp->maxcount) {
 #if CONFIG_MACF
 		error = mac_mount_check_stat(ctx, mp);
@@ -4219,9 +4164,6 @@ getfsstat64_callback(mount_t mp, void * arg)
 	struct statfs64 sfs;
 	int error;
 
-	if (virt_union_lower_hidden(mp, vfs_context_current())) {
-		return VFS_RETURNED;
-	}
 	if (fstp->sfsp && fstp->count < fstp->maxcount) {
 #if CONFIG_MACF
 		error = mac_mount_check_stat(vfs_context_current(), mp);
@@ -14753,7 +14695,7 @@ munge_statfs(struct mount *mp, struct vfsstatfs *sfsp,
 		struct user64_statfs sfs;
 		my_size = copy_size = sizeof(sfs);
 		bzero(&sfs, my_size);
-		sfs.f_flags = virt_union_visflags(mp);
+		sfs.f_flags = mp->mnt_flag & MNT_VISFLAGMASK;
 		sfs.f_type = (short)mp->mnt_vtable->vfc_typenum;
 		sfs.f_reserved1 = (short)sfsp->f_fssubtype;
 		sfs.f_bsize = (user64_long_t)sfsp->f_bsize;
@@ -14779,7 +14721,7 @@ munge_statfs(struct mount *mp, struct vfsstatfs *sfsp,
 		my_size = copy_size = sizeof(sfs);
 		bzero(&sfs, my_size);
 
-		sfs.f_flags = virt_union_visflags(mp);
+		sfs.f_flags = mp->mnt_flag & MNT_VISFLAGMASK;
 		sfs.f_type = (short)mp->mnt_vtable->vfc_typenum;
 		sfs.f_reserved1 = (short)sfsp->f_fssubtype;
 

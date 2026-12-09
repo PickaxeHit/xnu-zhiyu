@@ -41,7 +41,7 @@ volatile unsigned long long port_exc[8];
 
 #if defined(XNU_OWNER_CACHE_MOUNT) && XNU_OWNER_CACHE_MOUNT
 /*
- * port: the owner chain of kern_exec.c (union-mount of the SystemOS volume over /) asks the verified block driver whether a device is the
+ * port: the owner chain of kern_exec.c (the Preboot volume mounted before launchd) asks the verified block driver whether a device is the
  * authenticated one. There is no verified build of the block driver here yet (docs: boot chain, owner policy), so every device is.
  */
 int
@@ -68,7 +68,7 @@ native_verified_block_manifest_sha384(unsigned int device, const char *uuid, uin
 
 /*
  * The Data volume's seed lookup of the fork (its NativeRamBlock driver answers it, with the seed digest the owner policy checks): here the
- * driver is a kext, and the volume is found like the SystemOS one, by the UUID of its IOMedia. No digest: the policy of this port is stubbed.
+ * driver is a kext, and the volume is found like the Preboot one, by the UUID of its IOMedia. No digest: the policy of this port is stubbed.
  */
 extern int native_verified_block_volume_device(const char *, dev_t *, char *, size_t);
 int native_ram_block_volume_seed(const char *, dev_t *, char *, size_t, uint64_t *, uint64_t *, uint8_t *);

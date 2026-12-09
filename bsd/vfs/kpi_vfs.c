@@ -92,7 +92,6 @@
 #include <sys/buf.h>
 #include <sys/errno.h>
 #include <kern/kalloc.h>
-#include <kern/startup.h>
 #include <sys/domain.h>
 #include <sys/mbuf.h>
 #include <sys/syslog.h>
@@ -469,27 +468,11 @@ vfs_mount_id(mount_t mp)
 	return mp->mnt_mount_id;
 }
 
-static TUNABLE(bool, k27_root_union_visible, "k27-root-union-visible", false);
-
 /* returns command modifier flags of mount_t ie. MNT_CMDFLAGS */
 uint64_t
 vfs_flags(mount_t mp)
 {
-	uint64_t flags = mp->mnt_flag & (MNT_CMDFLAGS | MNT_VISFLAGMASK);
-	vnode_t covered = mp->mnt_vnodecovered;
-
-	/*
-	 * k27 (k27-root-union-visible=0, the default): the owner chain's SystemOS volume is union-mounted over the root volume's root and
-	 * stands in for the root volume, which on macOS is never a union. Kexts do not see MNT_UNION on it: macOS 27's Sandbox evaluates
-	 * (file-attribute union-mounted-filesystem) with vfs_flags, and mds.sb ends with (deny file-read* (file-attribute
-	 * union-mounted-filesystem)), so mds could read nothing of the root (SystemVersion.plist: abort, a crash every few seconds).
-	 * The kernel's own code reads mnt_flag.
-	 */
-	if (!k27_root_union_visible && (flags & MNT_UNION) && covered != NULLVP && (covered->v_flag & VROOT) &&
-	    covered->v_mount != NULL && (covered->v_mount->mnt_flag & MNT_ROOTFS)) {
-		flags &= ~(uint64_t)MNT_UNION;
-	}
-	return flags;
+	return (uint64_t)(mp->mnt_flag & (MNT_CMDFLAGS | MNT_VISFLAGMASK));
 }
 
 /* set any of the command modifier flags(MNT_CMDFLAGS) in mount_t */
