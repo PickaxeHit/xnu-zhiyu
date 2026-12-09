@@ -295,6 +295,8 @@ sm8750_tcs_wr32_sync(uint32_t off, uint32_t val)
 	}
 }
 
+static void sm8750_rpmh_emit_printf(void *ctx, const char *line);
+
 static void
 sm8750_rpmh_ensure_init(void)
 {
@@ -330,6 +332,16 @@ sm8750_rpmh_ensure_init(void)
 	if (sm8750_rsc_drv2 != NULL) {
 		for (uint32_t t = 0; t < SM8750_RPMH_TOTAL_TCS; t++) {
 			uint32_t en = sm8750_rsc_rd32(sm8750_tcs_off(t, SM8750_RSC_TCS_CMD_ENABLE));
+			if (t < SM8750_RPMH_ACTIVE_TCS_CNT) {
+				/* The boot chain's completed transfers: CMD_ENABLE is cleared, its bus votes stand. */
+				for (uint32_t c = 0; c < sm8750_rpmh_ncpt; c++) {
+					uint32_t a = sm8750_rsc_rd32(sm8750_tcs_cmd_off(t, c, SM8750_RSC_TCS_CMD_ADDR));
+					uint32_t d = sm8750_rsc_rd32(sm8750_tcs_cmd_off(t, c, SM8750_RSC_TCS_CMD_DATA));
+					if (sm8750_rpmh_seed_boot_word(&sm8750_rpmh_cache, a, d)) {
+						en &= ~(1u << c);
+					}
+				}
+			}
 			if (en == 0u) {
 				continue;
 			}
@@ -356,6 +368,7 @@ sm8750_rpmh_ensure_init(void)
 	 */
 	sm8750_rpmh_preserve_mmcx_sleep(&sm8750_rpmh_cache);
 	printf("sm8750-rpmh: mmcx.lvl preserved across sleep (display pipeline state)\n");
+	sm8750_rpmh_emit_boot_votes(&sm8750_rpmh_cache, sm8750_rpmh_emit_printf, NULL);
 	os_atomic_store(&sm8750_rpmh_init_state, 2u, release);
 }
 
