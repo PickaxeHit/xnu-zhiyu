@@ -8185,6 +8185,13 @@ native_owner_cache_prepare(proc_t p, user_addr_t scratch, user_addr_t *envp)
 #endif
 	if (!cache_authorized) { error = EAUTH; goto done; }
 	native_owner_cache_stage = 5;
+	/*
+	 * The SystemOS volume stands in for the OS cryptex macOS grafts into its root, and holds the dyld shared cache every process
+	 * maps. A system mount, as vfs_switch_root makes a root it moves aside: shutdown's vfs_unmountall(TRUE) leaves it, and
+	 * vfs_unmountall(FALSE) unmounts it once proc_shutdown(FALSE) has suspended init. Unmounted before, a page of the cache that
+	 * launchd or a driver extension still needs faults on a reclaimed vnode: SIGBUS, and for launchd "initproc exited".
+	 */
+	vfs_setmntsystem(cache_mount);
 #if !defined(XNU_OWNER_UNION_SYSTEMOS) || !XNU_OWNER_UNION_SYSTEMOS
 	if ((error = copyout(environment, environment_vector[0], strlen(environment) + 1)) != 0 ||
 	    (error = copyout(environment_vector, scratch + 0x500, sizeof(environment_vector))) != 0) goto done;
@@ -8608,6 +8615,9 @@ native_owner_data_prepare(proc_t p, user_addr_t scratch)
 	if (actual != device || (vfs_flags(data_mount) & MNT_RDONLY) ||
 	    strcmp(vfs_statfs(data_mount)->f_fstypename, "apfs")) error = EINVAL;
 	if (!error) native_owner_data_stage = 4;
+	/* macOS mounts its Data volume by role, which makes it a system mount (vfs_syscalls.c, KERNEL_MOUNT_DATAVOL): kept until init
+	 * is suspended at shutdown, like the SystemOS volume above. */
+	if (!error) vfs_setmntsystem(data_mount);
 	if (!error) native_staged_apps_prepare(p, scratch);   /* /private/var is still the OS volume's */
 	if (!error) native_owner_firmlinks_prepare();
 	if (!error) native_gpu_addon_prepare(p, scratch);
