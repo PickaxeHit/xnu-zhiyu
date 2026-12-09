@@ -263,6 +263,10 @@ MACRO_END
 debugger_op debugger_current_op = DBOP_NONE;
 const char *debugger_panic_str = NULL;
 va_list *debugger_panic_args = NULL;
+#if defined(__arm64__) && defined(XNU_VM_GUEST)
+#include <arm64/erhai_reset_cause.h>
+extern void erhai_reset_cause_set(uint8_t cause);
+#endif
 void *debugger_panic_data = NULL;
 uint64_t debugger_panic_options = 0;
 const char *debugger_message = NULL;
@@ -1480,6 +1484,10 @@ debugger_collect_diagnostics(unsigned int exception, unsigned int code, unsigned
 		 * Debugger() calls like panic().
 		 */
 		uint32_t panic_details = 0;
+#if defined(__arm64__) && defined(XNU_VM_GUEST)
+		/* First, before the panic actions and the panic log, either of which may hang: the next boot learns it was a panic. */
+		erhai_reset_cause_set(ERHAI_RESET_PANIC);
+#endif
 		/* if this is a force-reset panic then capture a log and reboot immediately. */
 		if (debugger_panic_options & DEBUGGER_OPTION_PANICLOGANDREBOOT) {
 			panic_details |= kPanicDetailsForcePowerOff;

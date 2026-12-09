@@ -976,6 +976,7 @@ ml_read_psci_conduit(void)
 #include "sm8750_guard_policy.h"
 #include "erhai_halt_policy.h"
 #include "sm8750_orderly_policy.h"
+#include "erhai_reset_cause.h"
 #define GH_WDT_CONTROL  0x86000005ULL
 #define GH_WDT_STATUS   0x86000006ULL
 #define GH_WDT_PING     0x86000007ULL
@@ -1081,6 +1082,7 @@ erhai_reset_tick(thread_call_param_t p0 __unused, thread_call_param_t p1 __unuse
 			console_dump_boot_framebuffer();
 		}
 		printf("erhai-reset-after: %llu s reached, PSCI SYSTEM_RESET\n", erhai_reset_after_ns / NSEC_PER_SEC);
+		erhai_reset_cause_set(ERHAI_RESET_TIMED);
 		delay(200000);
 		sm8750_psci_reset();
 		return;   /* still here: the watchdog (no more pets) takes the tablet down within 32 s */
@@ -1245,6 +1247,164 @@ sm8750_sdam_write8(uint16_t ppid, uint8_t reg, uint8_t val)
 	}
 	return rb == val ? 0 : -7;
 }
+
+/*
+ * The bits of MASK in an SDAM byte set to VAL's, the others kept: a read first unless MASK is the whole byte, then the write and a
+ * read back. The caller holds sm8750_spmi_lock. 0, or -6 a command failed, -7 the byte did not read back as written.
+ */
+static int
+sm8750_sdam_update_locked(volatile uint32_t *obsv, volatile uint32_t *chnl, uint8_t reg, uint8_t mask, uint8_t val)
+{
+	bool ok = true;
+	uint8_t want = (uint8_t)(val & mask);
+	if (mask != 0xffu) {
+		obsv[0] = (1u << 27) | ((uint32_t)reg << 4);
+		ok = sm8750_spmi_wait(&obsv[2]);
+		want = (uint8_t)(((uint8_t)obsv[6] & ~mask) | want);
+	}
+	uint8_t rb = (uint8_t)~want;
+	if (ok) {
+		chnl[4] = (uint32_t)want;
+		chnl[0] = (0u << 27) | ((uint32_t)reg << 4);
+		ok = sm8750_spmi_wait(&chnl[2]);
+	}
+	if (ok) {
+		obsv[0] = (1u << 27) | ((uint32_t)reg << 4);
+		ok = sm8750_spmi_wait(&obsv[2]);
+		rb = (uint8_t)obsv[6];
+	}
+	if (!ok) {
+		return -6;
+	}
+	return rb == want ? 0 : -7;
+}
+
+/* sm8750_sdam_write8 for the bits of MASK only, so two users can share a byte (erhai_reset_cause.h). */
+__attribute__((used)) int
+sm8750_sdam_update8(uint16_t ppid, uint8_t reg, uint8_t mask, uint8_t val)
+{
+	if (reg < 0x40u) {
+		return -1;
+	}
+	volatile uint32_t *obsv = NULL, *chnl = NULL;
+	int err = sm8750_sdam_map(ppid, &obsv, &chnl, NULL);
+	if (err != 0) {
+		return err;
+	}
+	simple_lock(&sm8750_spmi_lock, LCK_GRP_NULL);
+	err = sm8750_sdam_update_locked(obsv, chnl, reg, mask, val);
+	simple_unlock(&sm8750_spmi_lock);
+	return err;
+}
+
+/*
+ * sm8750_sdam_update8 for a path that resets the tablet next (a panic, the boot guard, the timed reset, a platform halt action). A
+ * CPU that a panic stopped, or the one the guard found hung, may hold the SPMI lock for good, and a panic must not map: this one
+ * waits at most SM8750_SPMI_TRY_US for the lock and uses only the channel already mapped for PPID, else gives up (-8), so the
+ * record of a reset never holds the reset back.
+ *
+ * Why 2 ms: a holder of sm8750_spmi_lock issues at most three commands of at most eight bytes under it (a read, a write and a read
+ * back), each waiting on the channel's status register. A command is one SPMI frame, about 40 bus clocks for one byte and about
+ * 110 for eight (SPMI 2.0 extended register frames: address, data and parity bits), at most about 110 us each with the bus clocked
+ * at 1 MHz or faster; Linux's spmi-pmic-arb polls the same register every 1 us and calls a command still pending after
+ * PMIC_ARB_TIMEOUT_US, 1000 us, failed (pmic_arb_wait_for_done). A holder on a running CPU whose commands work therefore lets go
+ * well inside 2 ms; a lock held longer is held by a stopped CPU or by a failing command. In a panic it can only be the former: the
+ * other CPUs are already halted (handle_debugger_trap halts them before debugger_collect_diagnostics), or the panicking CPU holds
+ * the lock itself, so waiting longer gains nothing there. The 2 ms are small beside what each caller does next: a panic goes on to
+ * print its log, and the timed reset and the guard's resets wait 200 ms before their PSCI call.
+ */
+#define SM8750_SPMI_TRY_US       2000u
+
+__attribute__((used)) int
+sm8750_sdam_update8_now(uint16_t ppid, uint8_t reg, uint8_t mask, uint8_t val)
+{
+	if (reg < 0x40u || ppid == 0) {
+		return -1;
+	}
+	uint64_t end;
+	nanoseconds_to_absolutetime((uint64_t)SM8750_SPMI_TRY_US * NSEC_PER_USEC, &end);
+	end += mach_absolute_time();
+	while (!simple_lock_try(&sm8750_spmi_lock, LCK_GRP_NULL)) {
+		if (mach_absolute_time() >= end) {
+			return -8;
+		}
+	}
+	volatile uint32_t *obsv = sm8750_sdam_cached_obsv, *chnl = sm8750_sdam_cached_chnl;
+	int err = sm8750_sdam_cached_ppid != ppid || obsv == NULL || chnl == NULL ? -3 :
+	    sm8750_sdam_update_locked(obsv, chnl, reg, mask, val);
+	simple_unlock(&sm8750_spmi_lock);
+	return err;
+}
+
+__attribute__((used)) int
+sm8750_sdam_write8_now(uint16_t ppid, uint8_t reg, uint8_t val)
+{
+	return sm8750_sdam_update8_now(ppid, reg, 0xffu, val);
+}
+
+/*
+ * How the last macOS session ended (erhai_reset_cause.h), in the high half of the SDAM2 byte erhai-reset-cause-sdam=<offset> names
+ * (board.toml [reset]; absent or 0: off), the sleep forensics' wake-reason byte. The boot reads it into machdep.sm8750_last_reset and
+ * writes NONE; erhai_reset_cause_set writes a cause just before a reset. The SDAM keeps its bytes across every reset, and DRAM
+ * does not keep them well enough.
+ */
+static uint8_t erhai_reset_cause_reg;           /* 0: off */
+static uint8_t erhai_reset_cause_now;           /* the cause as this boot last wrote it */
+static uint8_t erhai_reset_cause_last;          /* the previous session's byte, read at boot */
+static bool erhai_reset_cause_orderly;          /* an orderly restart or power-off has begun */
+
+void
+erhai_reset_cause_set(uint8_t cause)
+{
+	if (cause == ERHAI_RESET_RESTART || cause == ERHAI_RESET_POWER_OFF) {
+		os_atomic_store(&erhai_reset_cause_orderly, true, relaxed);
+	}
+	const uint8_t value = erhai_reset_cause_value(cause, os_atomic_load(&erhai_reset_cause_orderly, relaxed));
+	const uint8_t now = os_atomic_load(&erhai_reset_cause_now, relaxed);
+	if (erhai_reset_cause_reg == 0 || !erhai_reset_cause_replaces(value, now)) {
+		return;
+	}
+	if (sm8750_sdam_update8_now(SDAM_PPID, erhai_reset_cause_reg, ERHAI_RESET_MASK, value) == 0) {
+		os_atomic_store(&erhai_reset_cause_now, value, relaxed);
+	}
+}
+
+size_t
+erhai_reset_cause_format(char *buf, size_t len)
+{
+	const uint8_t last = erhai_reset_cause_last & ERHAI_RESET_MASK;
+	int n = erhai_reset_cause_reg == 0 ? snprintf(buf, len, "off (erhai-reset-cause-sdam)") :
+	    snprintf(buf, len, "%s%s (SDAM2 %#x bits 4..7 were 0x%02x; now 0x%02x)", erhai_reset_cause_text(last),
+	    erhai_reset_cause_during(last), erhai_reset_cause_reg, last, os_atomic_load(&erhai_reset_cause_now, relaxed));
+	return n < 0 ? 0 : (size_t)n < len ? (size_t)n : len - 1;
+}
+
+static void
+erhai_reset_cause_init(void)
+{
+	uint32_t reg = 0;
+	if (!PE_parse_boot_argn("erhai-reset-cause-sdam", &reg, sizeof(reg)) || reg == 0 || ml_psci_conduit != ML_PSCI_CONDUIT_SMC) {
+		return;
+	}
+	uint8_t last = 0;
+	int err = reg < 0x40 || reg > 0xbf ? -1 : sm8750_sdam_read8(SDAM_PPID, (uint8_t)reg, &last);   /* maps the channel too */
+	if (err != 0) {
+		printf("erhai-reset-cause: SDAM2 %#x does not read (%d): off\n", reg, err);
+		return;
+	}
+	erhai_reset_cause_last = last;
+	erhai_reset_cause_reg = (uint8_t)reg;
+	if ((last & ERHAI_RESET_MASK) != ERHAI_RESET_NONE) {
+		err = sm8750_sdam_update8(SDAM_PPID, (uint8_t)reg, ERHAI_RESET_MASK, ERHAI_RESET_NONE);
+	}
+	if (err != 0) {
+		os_atomic_store(&erhai_reset_cause_now, (uint8_t)(last & ERHAI_RESET_MASK), relaxed);
+	}
+	last &= ERHAI_RESET_MASK;
+	printf("erhai-reset-cause: the last session ended with %s%s (SDAM2 %#x bits 4..7 = 0x%02x)%s\n", erhai_reset_cause_text(last),
+	    erhai_reset_cause_during(last), reg, last, err == 0 ? "" : ": the cause did not clear");
+}
+STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, erhai_reset_cause_init);
 
 static int
 sm8750_set_restart_reason(uint8_t reason, const char *who)
@@ -1419,6 +1579,8 @@ sm8750_pe_halt_restart(unsigned int type)
 		return -1;
 	}
 	const char *name = fn == SM8750_PSCI_SYSTEM_RESET ? "SYSTEM_RESET" : "SYSTEM_OFF";
+	erhai_reset_cause_set(panic_active() ? ERHAI_RESET_PANIC : fn == SM8750_PSCI_SYSTEM_RESET ? ERHAI_RESET_RESTART :
+	    ERHAI_RESET_POWER_OFF);
 	sm8750_restart_begin("PE_halt_restart", 0);
 	printf("erhai-psci-halt: PE_halt_restart(%u) at %llu ms: PSCI %s (0x%x) through %s, the restart reason as it is\n", type,
 	    sm8750_guard_uptime_ns() / NSEC_PER_MSEC, name, fn, ml_psci_conduit == ML_PSCI_CONDUIT_SMC ? "smc" : "hvc");
@@ -1573,6 +1735,7 @@ sm8750_guard_healthy(uint64_t now)
 void
 sm8750_reboot_begin(int halt, int panic)
 {
+	erhai_reset_cause_set(panic ? ERHAI_RESET_PANIC : halt ? ERHAI_RESET_POWER_OFF : ERHAI_RESET_RESTART);
 	const uint64_t now = sm8750_guard_uptime_ns();
 	const uint64_t milestone = os_atomic_load(&sm8750_guard_milestone_ns, relaxed);
 	const char *why = NULL;
@@ -1648,6 +1811,7 @@ sm8750_guard_tick(thread_call_param_t p0 __unused, thread_call_param_t p1 __unus
 		sm8750_guard_silent = true;
 		printf("erhai-boot-guard: reboot(2) began %llu s ago and has not ended: PSCI %s now; no more pings\n",
 		    (now - sm8750_reboot_ns) / NSEC_PER_SEC, sm8750_reboot_halt ? "SYSTEM_OFF" : "SYSTEM_RESET");
+		erhai_reset_cause_set(ERHAI_RESET_GUARD_HALT);
 		delay(200000);
 		(void)sm8750_psci_call(sm8750_reboot_halt ? SM8750_PSCI_SYSTEM_OFF : SM8750_PSCI_SYSTEM_RESET);
 		return;   /* still here: the watchdog bites within 32 s */
@@ -1659,6 +1823,7 @@ sm8750_guard_tick(thread_call_param_t p0 __unused, thread_call_param_t p1 __unus
 			sm8750_guard_silent = true;
 			printf("erhai-boot-guard: CPU %d took no interrupt across %u ticks (a nop IPI each): hung; no more pings, PSCI reset "
 			    "into %s\n", stuck, SM8750_GUARD_QUIET_TICKS, into);
+			erhai_reset_cause_set(ERHAI_RESET_GUARD_CPU);
 			delay(200000);
 			sm8750_psci_reset();
 			return;   /* still here: no more pings, the watchdog bites within 32 s */
@@ -1676,6 +1841,7 @@ sm8750_guard_tick(thread_call_param_t p0 __unused, thread_call_param_t p1 __unus
 		printf("erhai-boot-guard: not healthy after %u s (no exec of %s yet): PSCI reset into %s\n", sm8750_guard_secs,
 		    sm8750_guard_exec_name, into);
 		sm8750_guard_log();
+		erhai_reset_cause_set(ERHAI_RESET_GUARD);
 		delay(200000);
 		sm8750_psci_reset();
 		return;   /* still here: no more pings, the watchdog bites within 32 s */

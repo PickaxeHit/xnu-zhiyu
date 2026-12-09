@@ -193,6 +193,23 @@ SYSCTL_PROC(_machdep, OID_AUTO, erhai_boot_guard,
     0, 0, sysctl_erhai_boot_guard, "A",
     "erhai-boot-guard: armed/healthy, the restart reason, the watchdog and its pings");
 
+/* piano: how the last macOS session ended, from the high half of the PMIC SDAM byte erhai-reset-cause-sdam names */
+extern size_t erhai_reset_cause_format(char *buf, size_t len);
+
+static int
+sysctl_erhai_last_reset SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2, oidp)
+	char buf[192];
+	size_t n = erhai_reset_cause_format(buf, sizeof(buf));
+	return SYSCTL_OUT(req, buf, n + 1);
+}
+
+SYSCTL_PROC(_machdep, OID_AUTO, sm8750_last_reset,
+    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    0, 0, sysctl_erhai_last_reset, "A",
+    "piano: how the last macOS session ended (erhai-reset-cause-sdam)");
+
 /* piano (k27 0069): a restart has begun (the boot guard no longer writes the restart reason); PE_halt_restart through PSCI */
 extern void sm8750_restart_begin(const char *who, int wait);
 extern int sm8750_restart_started(void);

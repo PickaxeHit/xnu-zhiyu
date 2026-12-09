@@ -65,6 +65,7 @@
 #include <arm64/sm8750_rpmh.h>
 #include <arm64/sm8750_pdc.h>
 #include <arm64/sm8750_ipcc.h>
+#include <arm64/erhai_reset_cause.h>   /* the wake-reason byte's high half */
 
 _Static_assert(SM8750_PRINTF_LINE_MAX == SERIAL_CONS_BUF_SIZE - 2u,
     "printf line limit must match XNU SERIAL_CONS_BUF_SIZE");
@@ -2382,7 +2383,7 @@ sm8750_sdam2_write_forensics(uint32_t elapsed_s, uint32_t poll_count, uint32_t w
 	const uint16_t e16 = elapsed_s > 0xffffu ? 0xffffu : (uint16_t)elapsed_s;
 	const uint16_t p16 = poll_count > 0xffffu ? 0xffffu : (uint16_t)poll_count;
 	const uint16_t q16 = wake_irq > 0xffffu ? 0xffffu : (uint16_t)wake_irq;
-	const uint8_t r8 = reason > 0 && reason <= 0xff ? (uint8_t)reason : 0u;
+	const uint8_t r8 = reason > 0 && reason <= (uint8_t)~ERHAI_RESET_MASK ? (uint8_t)reason : 0u;
 	const uint8_t buf[8] = {
 		(uint8_t)(e16 & 0xffu),
 		(uint8_t)((e16 >> 8) & 0xffu),
@@ -2393,9 +2394,13 @@ sm8750_sdam2_write_forensics(uint32_t elapsed_s, uint32_t poll_count, uint32_t w
 		r8,
 		flags,
 	};
-	/* drivers/nvmem/qcom-spmi-sdam.c: persist packed v1 forensics in SDAM2 0x68..0x6f across reset. */
+	/* drivers/nvmem/qcom-spmi-sdam.c: persist packed v1 forensics in SDAM2 0x68..0x6f across reset. The wake reason takes the
+	 * low half of its byte: the high half is how the last session ended (erhai_reset_cause.h), which this does not touch. */
+	_Static_assert(SM8750_WAKE_CANCELLED <= (uint8_t)~ERHAI_RESET_MASK, "a wake reason fits the low half of its byte");
 	for (unsigned i = 0; i < sizeof(buf); i++) {
-		(void)sm8750_sdam_write8(SM8750_SDAM2_PPID, (uint8_t)(SM8750_SLEEP_SDAM_OFFSET + i), buf[i]);
+		const uint8_t reg = (uint8_t)(SM8750_SLEEP_SDAM_OFFSET + i);
+		(void)(i == 6 ? sm8750_sdam_update8(SM8750_SDAM2_PPID, reg, (uint8_t)~ERHAI_RESET_MASK, buf[i]) :
+		    sm8750_sdam_write8(SM8750_SDAM2_PPID, reg, buf[i]));
 	}
 }
 

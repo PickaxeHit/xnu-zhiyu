@@ -89,6 +89,14 @@ int erhai_psci_halt_set(int on);
 /* Serialized SPMI EE0 PMIC SDAM read/write helpers (defined in machine_routines.c). */
 int sm8750_sdam_read8(uint16_t ppid, uint8_t reg, uint8_t *val);
 int sm8750_sdam_write8(uint16_t ppid, uint8_t reg, uint8_t val);
+/* The bits of MASK only, the others kept, for a byte two users share. */
+int sm8750_sdam_update8(uint16_t ppid, uint8_t reg, uint8_t mask, uint8_t val);
+/* The same for a path that resets the tablet next: a bounded wait for the SPMI lock, no mapping; -8 when it gave up. */
+int sm8750_sdam_update8_now(uint16_t ppid, uint8_t reg, uint8_t mask, uint8_t val);
+int sm8750_sdam_write8_now(uint16_t ppid, uint8_t reg, uint8_t val);
+/* How the last session ended (erhai_reset_cause.h): a reset path's cause just before its reset; machdep.sm8750_last_reset. */
+void erhai_reset_cause_set(uint8_t cause);
+size_t erhai_reset_cause_format(char *buf, size_t len);
 __END_DECLS
 
 #define SM8750_WAKE_NONE         0
