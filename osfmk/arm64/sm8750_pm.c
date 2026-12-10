@@ -218,6 +218,7 @@ static volatile uint8_t *sm8750_gcc_disp_ahb;
 static volatile uint8_t *sm8750_dispcc_gate;
 static volatile uint8_t *sm8750_disp_rsc;
 static volatile uint32_t *sm8750_soccp_dstate_reg;   /* TCSR SoCCP D-state (SM8750_SOCCP_DSTATE_PA) */
+static uint32_t sm8750_soccp_parked_at;              /* the suspend whose entry first read D3, 0 before */
 static uint32_t sm8750_rpmh_ncpt = SM8750_RPMH_MAX_NCPT;
 static struct sm8750_rpmh_cache sm8750_rpmh_cache;
 static uint32_t sm8750_rpmh_init_state; /* 0: uninit, 1: initing, 2: ready */
@@ -577,12 +578,19 @@ sm8750_soccp_gate_entry(uint32_t n)
 		    sm8750_soccp_dstate_name(dstate), dstate, sm8750_rpmh_cache.soccp_parked ? "votes withdrawn" : "votes held");
 		return;
 	}
-	(void)sm8750_rpmh_soccp_gate(&sm8750_rpmh_cache, dstate);
+	if (sm8750_rpmh_soccp_gate(&sm8750_rpmh_cache, dstate)) {
+		sm8750_soccp_parked_at = n;
+	}
 	const bool parked = sm8750_rpmh_cache.soccp_parked;
 	sm8750_rpmh_lock_release(istate);
-	printf("sm8750-sleep: suspend %u: SoCCP %s (TCSR %#x): %s\n", n, sm8750_soccp_dstate_name(dstate), dstate, parked ?
-	    "votes withdrawn: the boot chain's bus votes are 0 asleep (back at the wake), no SoCCP path vote" :
-	    "votes held: the SoCCP's path vote and the boot chain's bus votes stand asleep, so CX stays up this sleep");
+	if (parked) {
+		printf("sm8750-sleep: suspend %u: SoCCP %s (TCSR %#x): votes withdrawn (its image parked in D3 at suspend %u): the boot "
+		    "chain's bus votes are 0 asleep (back at the wake), no SoCCP path vote\n", n, sm8750_soccp_dstate_name(dstate), dstate,
+		    sm8750_soccp_parked_at);
+	} else {
+		printf("sm8750-sleep: suspend %u: SoCCP %s (TCSR %#x): votes held: the SoCCP's path vote and the boot chain's bus votes "
+		    "stand asleep, so CX stays up this sleep\n", n, sm8750_soccp_dstate_name(dstate), dstate);
+	}
 }
 
 void
@@ -3018,6 +3026,8 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
 		    sm8750_sleep_last_spurious, sm8750_sleep_last_ipcc, sm8750_idle_e[level].name, lvl_ent, lvl_den, lvl_rej);
 	}
 	sm8750_rpmh_log("wake", n);
+	const uint32_t soccp = sm8750_soccp_dstate();
+	printf("sm8750-sleep: suspend %u wake: SoCCP %s (TCSR %#x)\n", n, sm8750_soccp_dstate_name(soccp), soccp);
 	sm8750_rpmh_log_tcs_snap(n);
 	if (stuck != 0) {
 		panic("sm8750-sleep: CPUs %#x did not come back from the park after suspend %u", stuck, n);

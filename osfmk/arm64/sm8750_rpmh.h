@@ -202,8 +202,8 @@ struct sm8750_rpmh_cache {
 	uint32_t                      name_count;
 	bool                          dirty;
 	bool                          adsp_handover_done;
-	/* The SoCCP read D3 at this suspend's entry (sm8750_rpmh_soccp_gate). Until it does, the sleep set holds the SoCCP's
-	 * path vote and leaves the boot chain's bus votes standing (sm8750_rpmh_entry_sleep_val). */
+	/* The SoCCP has read D3 at a suspend's entry (sm8750_rpmh_soccp_gate); it stays set. Until then, the sleep set holds the
+	 * SoCCP's path vote and leaves the boot chain's bus votes standing (sm8750_rpmh_entry_sleep_val). */
 	bool                          soccp_parked;
 };
 
@@ -1801,18 +1801,20 @@ sm8750_rpmh_proxy_word(const struct sm8750_rpmh_cache *c, uint32_t addr, uint32_
 }
 
 /*
- * The gate, read at every suspend's entry as Linux's pm prepare reads it before each flush: with the SoCCP in D3 the boot
- * chain's bus votes leave the sleep set (0 asleep, the word again at the wake) and the SoCCP's path vote goes; otherwise
- * both hold through this sleep, which keeps its path to DDR (and CX) up. Returns true when the sets change.
+ * The gate, read at every suspend's entry as Linux's pm prepare reads it before each flush (qcom_pas_boot_vote_release):
+ * until the SoCCP reads D3, its path vote and the boot chain's bus votes hold through the sleep. They hold for the early
+ * image the bootloader left running, which has no bus vote of its own; the image Sm8750Power loads replaces it, and once
+ * that image has parked in D3 the early one is gone for this boot. So the gate opens once and stays open, as Linux drops
+ * its boot vote once: after a CX collapse the register reads 0x1, which no longer says anything about the early image.
+ * Returns true when the sets change.
  */
 static inline bool
 sm8750_rpmh_soccp_gate(struct sm8750_rpmh_cache *c, uint32_t dstate)
 {
-	const bool parked = sm8750_soccp_parked(dstate);
-	if (c->soccp_parked == parked) {
+	if (c->soccp_parked || !sm8750_soccp_parked(dstate)) {
 		return false;
 	}
-	c->soccp_parked = parked;
+	c->soccp_parked = true;
 	c->dirty = true;
 	return true;
 }
