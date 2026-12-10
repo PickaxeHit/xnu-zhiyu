@@ -217,6 +217,7 @@ static volatile uint8_t *sm8750_rsc_drv2;
 static volatile uint8_t *sm8750_gcc_disp_ahb;
 static volatile uint8_t *sm8750_dispcc_gate;
 static volatile uint8_t *sm8750_disp_rsc;
+static volatile uint32_t *sm8750_soccp_dstate_reg;   /* TCSR SoCCP D-state (SM8750_SOCCP_DSTATE_PA) */
 static uint32_t sm8750_rpmh_ncpt = SM8750_RPMH_MAX_NCPT;
 static struct sm8750_rpmh_cache sm8750_rpmh_cache;
 static uint32_t sm8750_rpmh_init_state; /* 0: uninit, 1: initing, 2: ready */
@@ -323,6 +324,7 @@ sm8750_rpmh_ensure_init(void)
 	sm8750_gcc_disp_ahb = (volatile uint8_t *)ml_io_map(SM8750_GCC_DISP_AHB_PA, SM8750_GCC_DISP_AHB_SIZE);
 	sm8750_dispcc_gate = (volatile uint8_t *)ml_io_map(SM8750_DISPCC_GATE_PA, SM8750_DISPCC_GATE_SIZE);
 	sm8750_disp_rsc = (volatile uint8_t *)ml_io_map(SM8750_DISP_RSC_PA, SM8750_DISP_RSC_SIZE);
+	sm8750_soccp_dstate_reg = (volatile uint32_t *)ml_io_map(SM8750_SOCCP_DSTATE_PA, 0x1000);
 	/* Linux drivers/soc/qcom/cmd-db.c: MEMREMAP_WC on aop-cmd-db@81c60000; map RO unmappable once, then release. */
 	const void *cmddb = (const void *)io_map(SM8750_CMD_DB_PA, SM8750_CMD_DB_SIZE, VM_WIMG_WCOMB, VM_PROT_READ, true);
 	if (cmddb != NULL) {
@@ -369,6 +371,9 @@ sm8750_rpmh_ensure_init(void)
 	sm8750_rpmh_preserve_mmcx_sleep(&sm8750_rpmh_cache);
 	printf("sm8750-rpmh: mmcx.lvl preserved across sleep (display pipeline state)\n");
 	sm8750_rpmh_emit_boot_votes(&sm8750_rpmh_cache, sm8750_rpmh_emit_printf, NULL);
+	const uint32_t dstate = sm8750_soccp_dstate_reg != NULL ? *sm8750_soccp_dstate_reg : UINT32_MAX;
+	printf("sm8750-soccp: D-state %#x (%s) at the RPMh init: until a suspend's entry reads D3, its sleep set holds the SoCCP's "
+	    "path vote and keeps the boot chain's bus votes\n", dstate, sm8750_soccp_dstate_name(dstate));
 	os_atomic_store(&sm8750_rpmh_init_state, 2u, release);
 }
 
@@ -517,6 +522,67 @@ sm8750_rpmh_write(uint32_t state, uint32_t addr, uint32_t data)
 		.wait = 1u,
 	};
 	return sm8750_rpmh_write_batch(state, &cmd, 1u);
+}
+
+/* The SoCCP's D-state register as it reads now (UINT32_MAX: not mapped); Sm8750Power reads it while it starts the SoCCP. */
+uint32_t
+sm8750_soccp_dstate(void)
+{
+	sm8750_rpmh_ensure_init();
+	return sm8750_soccp_dstate_reg != NULL ? *sm8750_soccp_dstate_reg : UINT32_MAX;
+}
+
+/*
+ * A remote processor's proxy vote on an ARC while it starts (Linux's proxy power domains): level at least, over the
+ * HLOS's own vote, then (level UINT32_MAX) that vote again; neither enters the cache (sm8750_rpmh_proxy_word).
+ */
+kern_return_t
+sm8750_rpmh_proxy_arc(uint32_t addr, uint32_t level)
+{
+	sm8750_rpmh_ensure_init();
+	if (sm8750_rsc_drv2 == NULL) {
+		return KERN_FAILURE;
+	}
+	boolean_t istate = FALSE;
+	if (!sm8750_rpmh_lock_acquire(&istate)) {
+		return KERN_OPERATION_TIMED_OUT;
+	}
+	const struct sm8750_rpmh_cmd cmd = {
+		.addr = addr,
+		.data = sm8750_rpmh_proxy_word(&sm8750_rpmh_cache, addr, level),
+		.wait = 1u,
+	};
+	struct sm8750_rpmh_tx_diag diag = { 0 };
+	const kern_return_t kr = sm8750_rpmh_amc_send_chunk_locked(&cmd, 1u, &diag);
+	if (kr != KERN_SUCCESS) {
+		sm8750_rpmh_tx_err++;
+	} else {
+		sm8750_rpmh_tx_count++;
+	}
+	sm8750_rpmh_lock_release(istate);
+	return kr;
+}
+
+/*
+ * At a suspend's entry, with interrupts on, the one place the gate is set (sm8750_rpmh_soccp_gate): the SoCCP's D-state
+ * decides whether this sleep set holds its path vote and the boot chain's bus votes. One line says which.
+ */
+static void
+sm8750_soccp_gate_entry(uint32_t n)
+{
+	const uint32_t dstate = sm8750_soccp_dstate();
+	boolean_t istate = FALSE;
+	if (!sm8750_rpmh_lock_acquire(&istate)) {
+		printf("sm8750-sleep: suspend %u: SoCCP %s (TCSR %#x); the RPMh lock was busy: the gate stays as it was (%s)\n", n,
+		    sm8750_soccp_dstate_name(dstate), dstate, sm8750_rpmh_cache.soccp_parked ? "votes withdrawn" : "votes held");
+		return;
+	}
+	(void)sm8750_rpmh_soccp_gate(&sm8750_rpmh_cache, dstate);
+	const bool parked = sm8750_rpmh_cache.soccp_parked;
+	sm8750_rpmh_lock_release(istate);
+	printf("sm8750-sleep: suspend %u: SoCCP %s (TCSR %#x): %s\n", n, sm8750_soccp_dstate_name(dstate), dstate, parked ?
+	    "votes withdrawn: the boot chain's bus votes are 0 asleep (back at the wake), no SoCCP path vote" :
+	    "votes held: the SoCCP's path vote and the boot chain's bus votes stand asleep, so CX stays up this sleep");
 }
 
 void
@@ -2783,6 +2849,7 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
 	if (sm8750_sleep_max_s) {
 		printf("sm8750-sleep: automatic wake after %u s (sm8750-sleep-max)\n", sm8750_sleep_max_s);
 	}
+	sm8750_soccp_gate_entry(n);
 	sm8750_rpmh_log("entry", n);
 
 	/* 1. park the others */
@@ -3253,6 +3320,18 @@ sm8750_rpmh_write(uint32_t state __unused, uint32_t addr __unused, uint32_t data
 void
 sm8750_rpmh_adsp_handover(void)
 {
+}
+
+uint32_t
+sm8750_soccp_dstate(void)
+{
+	return UINT32_MAX;
+}
+
+kern_return_t
+sm8750_rpmh_proxy_arc(uint32_t addr __unused, uint32_t level __unused)
+{
+	return KERN_FAILURE;
 }
 
 #endif /* defined(XNU_VM_GUEST) */

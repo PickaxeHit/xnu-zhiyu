@@ -61,6 +61,8 @@ extern uint32_t sm8750_rpmh_drv2_owner;
 kern_return_t sm8750_rpmh_write(uint32_t state, uint32_t addr, uint32_t data);
 kern_return_t sm8750_rpmh_write_batch(uint32_t state, const struct sm8750_rpmh_cmd *cmds, uint32_t count);
 void sm8750_rpmh_adsp_handover(void);
+uint32_t sm8750_soccp_dstate(void);
+kern_return_t sm8750_rpmh_proxy_arc(uint32_t addr, uint32_t level);
 #endif
 
 /* sm8750.dtsi apps_rsc@16500000 reg "drv-2", aop_cmd_db_mem@81c60000 */
@@ -181,6 +183,7 @@ struct sm8750_rpmh_cache_entry {
 	bool     arc_withdraw; /* true for SM8750 SLV_ARC entries */
 	bool     bcm_withdraw; /* an HLOS BCM of Linux sm8750.c: 0 asleep, awake value possibly unknown */
 	bool     boot_word;    /* the awake value is the boot chain's word left in an ACTIVE TCS */
+	uint32_t soccp_vote;   /* the SoCCP's path vote on this BCM (a BCM command without commit), 0 off its path */
 };
 
 struct sm8750_rpmh_name {
@@ -199,6 +202,9 @@ struct sm8750_rpmh_cache {
 	uint32_t                      name_count;
 	bool                          dirty;
 	bool                          adsp_handover_done;
+	/* The SoCCP read D3 at this suspend's entry (sm8750_rpmh_soccp_gate). Until it does, the sleep set holds the SoCCP's
+	 * path vote and leaves the boot chain's bus votes standing (sm8750_rpmh_entry_sleep_val). */
+	bool                          soccp_parked;
 };
 
 struct sm8750_rpmh_tcs_batch {
@@ -267,6 +273,95 @@ sm8750_rpmh_is_hlos_bcm_name(const uint8_t id[8])
 		}
 	}
 	return false;
+}
+
+/*
+ * The SoCCP (Linux erhai remoteproc qcom_q6v5_pas.c, the SM8750 SoCCP; sm8750.dtsi remoteproc_soccp). The bootloader
+ * leaves an early SoCCP image running in D0 with no bus vote of its own; it reaches DDR through aggre2 and the system NoC.
+ * Until the image Sm8750Power loads (soccp.mbn, PAS 51) has parked itself in D3, the HLOS votes that path for it in every
+ * set (interconnects = <&aggre2_noc MASTER_SOCCP_AGGR_NOC QCOM_ICC_TAG_ALWAYS &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>,
+ * 1200 kB/s average and peak). The D-state register is qcom,soccp-dstate = <&tcsr 0x1a000>, TCSR at 0x1fc0000:
+ * 2 D0, 4 D1, 8 D3.
+ */
+#define SM8750_SOCCP_DSTATE_PA     0x01FDA000ULL
+#define SM8750_SOCCP_DSTATE_D3     (1u << 3)
+#define SM8750_SOCCP_PATH_KBPS     1200u
+
+/*
+ * The BCMs on that path in Linux sm8750.c, with the bus width and channels of the path's node in each: qxm_soccp ->
+ * qns_a2noc_snoc -> qnm_aggre2_noc (SN3) -> qns_gemnoc_sf (SN0) -> qnm_snoc_sf (SH1) -> qns_llcc (SH0) -> llcc_mc ->
+ * ebi (MC0, ACV). SH1 and ACV are enable masks (bus width 0 here).
+ */
+struct sm8750_soccp_path_bcm {
+	const char *name;
+	uint16_t    buswidth;
+	uint16_t    channels;
+};
+static const struct sm8750_soccp_path_bcm sm8750_soccp_path[] = {
+	{ "SN3", 16u, 1u }, { "SN0", 16u, 1u }, { "SH1", 0u, 0u }, { "SH0", 16u, 4u }, { "MC0", 4u, 4u }, { "ACV", 0u, 0u },
+};
+
+/* Linux icc-common.h qcom_bw_div: a vote that is not 0 never rounds to 0. */
+static inline uint64_t
+sm8750_bcm_div(uint64_t num, uint64_t base)
+{
+	if (base == 0u) {
+		return 0u;
+	}
+	return num != 0u && num < base ? 1u : num / base;
+}
+
+/*
+ * The SoCCP's vote on one BCM of its path (Linux bcm-voter.c bcm_aggregate and bcm_aggregate_mask, vote_scale 1000)
+ * from the BCM's cmd-db aux data (unit, width); 0 when the BCM is not on the path. An enable mask BCM gets its enable
+ * bit (sm8750.c enable_mask BIT(0)); a BCM without aux data the smallest vote.
+ */
+static inline uint32_t
+sm8750_soccp_path_vote(const uint8_t id[8], uint32_t unit, uint16_t width)
+{
+	for (uint32_t i = 0; i < (uint32_t)(sizeof(sm8750_soccp_path) / sizeof(sm8750_soccp_path[0])); i++) {
+		const struct sm8750_soccp_path_bcm *b = &sm8750_soccp_path[i];
+		if (!sm8750_rpmh_name_eq8(id, b->name)) {
+			continue;
+		}
+		if (b->buswidth == 0u) {
+			return SM8750_BCM_TCS_CMD(0u, 1u, 0u, 1u);
+		}
+		if (unit == 0u || width == 0u) {
+			return SM8750_BCM_TCS_CMD(0u, 1u, 1u, 1u);
+		}
+		const uint64_t kbps = SM8750_SOCCP_PATH_KBPS;
+		uint64_t x = sm8750_bcm_div(sm8750_bcm_div(kbps * width, (uint64_t)b->buswidth * b->channels) * 1000u, unit);
+		uint64_t y = sm8750_bcm_div(sm8750_bcm_div(kbps * width, b->buswidth) * 1000u, unit);
+		x = x > 0x3FFFu ? 0x3FFFu : x;
+		y = y > 0x3FFFu ? 0x3FFFu : y;
+		return SM8750_BCM_TCS_CMD(0u, 1u, (uint32_t)x, (uint32_t)y);
+	}
+	return 0u;
+}
+
+static inline bool
+sm8750_soccp_parked(uint32_t dstate)
+{
+	return dstate != UINT32_MAX && (dstate & SM8750_SOCCP_DSTATE_D3) != 0u;
+}
+
+static inline const char *
+sm8750_soccp_dstate_name(uint32_t dstate)
+{
+	if (dstate == UINT32_MAX) {
+		return "not read";
+	}
+	if (dstate & SM8750_SOCCP_DSTATE_D3) {
+		return "D3";
+	}
+	if (dstate & (1u << 2)) {
+		return "D1";
+	}
+	if (dstate & (1u << 1)) {
+		return "D0";
+	}
+	return "unknown";
 }
 
 static inline bool
@@ -787,6 +882,7 @@ sm8750_rpmh_cache_get_or_add(struct sm8750_rpmh_cache *c, uint32_t addr, uint8_t
 	e->arc_withdraw = false;
 	e->bcm_withdraw = false;
 	e->boot_word = false;
+	e->soccp_vote = 0u;
 	return e;
 }
 
@@ -876,12 +972,16 @@ sm8750_rpmh_seed_from_cmddb(struct sm8750_rpmh_cache *c, const void *blob, size_
 			sm8750_rpmh_record_name(c, ent_addr, (uint8_t)slv_id, ent_id);
 			if (slv_id == SM8750_CMD_DB_SLV_BCM) {
 				uint8_t vcd = 0u;
+				uint32_t unit = 0u;
+				uint16_t width = 0u;
 				/* struct bcm_db { __le32 unit; __le16 width; u8 vcd; u8 reserved; } */
 				if (ent_len >= 7u && (size_t)data_off <= avail &&
 				    (size_t)ent_offset + 7u <= avail - (size_t)data_off) {
-					const size_t vcd_off = base_off + (size_t)data_off + (size_t)ent_offset + 6u;
-					if (sm8750_cmddb_word_in_bounds(vcd_off, blob_bytes)) {
-						vcd = sm8750_cmddb_rd8(blob, vcd_off);
+					const size_t aux_off = base_off + (size_t)data_off + (size_t)ent_offset;
+					if (sm8750_cmddb_word_in_bounds(aux_off + 6u, blob_bytes)) {
+						unit = sm8750_cmddb_rd32(blob, aux_off);
+						width = sm8750_cmddb_rd16(blob, aux_off + 4u);
+						vcd = sm8750_cmddb_rd8(blob, aux_off + 6u);
 					}
 				}
 				const bool keep = sm8750_rpmh_is_keepalive_bcm_name(ent_id);
@@ -906,6 +1006,15 @@ sm8750_rpmh_seed_from_cmddb(struct sm8750_rpmh_cache *c, const void *blob, size_
 					if (e != NULL) {
 						e->bcm_withdraw = true;
 						e->sleep_val = SM8750_BCM_TCS_CMD(0u, 0u, 0u, 0u);
+						c->dirty = true;
+					}
+				}
+				const uint32_t soccp = sm8750_soccp_path_vote(ent_id, unit, width);
+				if (soccp != 0u) {
+					struct sm8750_rpmh_cache_entry *e =
+					    sm8750_rpmh_cache_get_or_add(c, ent_addr, SM8750_CMD_DB_SLV_BCM);
+					if (e != NULL) {
+						e->soccp_vote = soccp;
 						c->dirty = true;
 					}
 				}
@@ -1032,6 +1141,34 @@ sm8750_rpmh_mark_adsp_handover(struct sm8750_rpmh_cache *c)
 	}
 }
 
+/* A BCM command at least as large as floor in each vote (no commit bit; valid while either vote is not 0). */
+static inline uint32_t
+sm8750_bcm_at_least(uint32_t cmd, uint32_t floor)
+{
+	const uint32_t x0 = cmd == UINT32_MAX ? 0u : (cmd >> 14) & 0x3FFFu, y0 = cmd == UINT32_MAX ? 0u : cmd & 0x3FFFu;
+	const uint32_t x1 = (floor >> 14) & 0x3FFFu, y1 = floor & 0x3FFFu;
+	const uint32_t x = x0 > x1 ? x0 : x1, y = y0 > y1 ? y0 : y1;
+	return SM8750_BCM_TCS_CMD(0u, x != 0u || y != 0u, x, y);
+}
+
+/*
+ * The value an entry takes in the SLEEP set. Until this suspend read the SoCCP in D3 (soccp_parked), the boot chain's
+ * word stands (its awake value asleep too: no command, as before the takeover of those words) and a BCM on the SoCCP's
+ * path is held at least at the SoCCP's vote. With the SoCCP parked, the cache's own SLEEP value.
+ */
+static inline uint32_t
+sm8750_rpmh_entry_sleep_val(const struct sm8750_rpmh_cache *c, const struct sm8750_rpmh_cache_entry *e)
+{
+	if (c->soccp_parked) {
+		return e->sleep_val;
+	}
+	uint32_t v = e->boot_word ? e->wake_val : e->sleep_val;
+	if (e->soccp_vote != 0u) {
+		v = sm8750_bcm_at_least(v, e->soccp_vote);
+	}
+	return v;
+}
+
 static inline bool
 sm8750_rpmh_entry_emit_sleep(const struct sm8750_rpmh_cache *c, const struct sm8750_rpmh_cache_entry *e,
     bool *emit_wake)
@@ -1039,11 +1176,12 @@ sm8750_rpmh_entry_emit_sleep(const struct sm8750_rpmh_cache *c, const struct sm8
 	if (e->is_adsp_proxy && !c->adsp_handover_done) {
 		return false;
 	}
-	if (e->sleep_val == UINT32_MAX) {
+	const uint32_t sleep = sm8750_rpmh_entry_sleep_val(c, e);
+	if (sleep == UINT32_MAX) {
 		return false;
 	}
 	if (e->wake_val != UINT32_MAX) {
-		if (e->sleep_val == e->wake_val) {
+		if (sleep == e->wake_val) {
 			return false;
 		}
 		*emit_wake = true;
@@ -1124,7 +1262,7 @@ sm8750_rpmh_pack_bcms(const struct sm8750_rpmh_cache *c, bool is_wake, uint32_t 
 		const struct sm8750_rpmh_cache_entry *e = &c->entries[idxs[i]];
 		const bool is_last_of_vcd = (i + 1u == n_bcm) ||
 		    (c->entries[idxs[i + 1u]].vcd != e->vcd);
-		const uint32_t raw = is_wake ? e->wake_val : e->sleep_val;
+		const uint32_t raw = is_wake ? e->wake_val : sm8750_rpmh_entry_sleep_val(c, e);
 		const uint32_t val = is_last_of_vcd ? (raw | SM8750_BCM_COMMIT_BIT) : (raw & ~SM8750_BCM_COMMIT_BIT);
 
 		if (batches[b].count >= ncpt) {
@@ -1187,7 +1325,8 @@ sm8750_rpmh_plan_flush(const struct sm8750_rpmh_cache *c, uint32_t ncpt, struct 
 		if (!sm8750_rpmh_entry_emit_sleep(c, e, &emit_wake)) {
 			continue;
 		}
-		kr = sm8750_rpmh_append_non_bcm(plan->sleep, ncpt, e->addr, e->sleep_val, false, &plan->total_sleep_cmds);
+		kr = sm8750_rpmh_append_non_bcm(plan->sleep, ncpt, e->addr, sm8750_rpmh_entry_sleep_val(c, e), false,
+		    &plan->total_sleep_cmds);
 		if (kr != KERN_SUCCESS) {
 			return kr;
 		}
@@ -1583,9 +1722,10 @@ sm8750_disp_rsc_format_snap(const struct sm8750_rpmh_cache *c, const struct sm87
 }
 
 /*
- * Two boot lines naming what the SLEEP set takes over from the boot chain: the bus votes it left in DRV-2
- * (0 asleep, its word again after the wake) and the HLOS BCMs nobody named an awake value for (0 asleep and,
- * until a driver votes, still 0 after the wake, as Linux's icc_sync_state leaves an unused BCM).
+ * Three boot lines naming what the SLEEP set takes over from the boot chain: the bus votes it left in DRV-2
+ * (standing until the SoCCP is in D3, then 0 asleep and its word again after the wake), the HLOS BCMs nobody
+ * named an awake value for (0 asleep and, until a driver votes, still 0 after the wake, as Linux's icc_sync_state
+ * leaves an unused BCM) and the SoCCP's path vote held asleep until the SoCCP is in D3.
  */
 static inline void
 sm8750_rpmh_emit_boot_votes(const struct sm8750_rpmh_cache *c, sm8750_rpmh_line_emit_fn emit, void *ctx)
@@ -1593,18 +1733,27 @@ sm8750_rpmh_emit_boot_votes(const struct sm8750_rpmh_cache *c, sm8750_rpmh_line_
 	if (c == NULL || emit == NULL) {
 		return;
 	}
-	for (uint32_t pass = 0u; pass < 2u; pass++) {
+	static const char *const heads[3] = {
+		"sm8750-rpmh: boot bus votes in DRV-2 (",
+		"sm8750-rpmh: HLOS BCMs with no vote yet (",
+		"sm8750-rpmh: SoCCP path vote, 1200 kB/s (",
+	};
+	static const char *const tails[3] = {
+		", standing asleep until the SoCCP is in D3, then 0 asleep and back at the wake): ",
+		", 0 asleep and after the wake): ",
+		", held asleep until it is in D3): ",
+	};
+	for (uint32_t pass = 0u; pass < 3u; pass++) {
 		uint32_t total = 0u;
 		for (uint32_t i = 0u; i < c->count; i++) {
 			const struct sm8750_rpmh_cache_entry *e = &c->entries[i];
-			total += pass == 0u ? (e->boot_word ? 1u : 0u) : (e->bcm_withdraw && e->wake_val == UINT32_MAX ? 1u : 0u);
+			total += pass == 0u ? (e->boot_word ? 1u : 0u) : pass == 1u ?
+			    (e->bcm_withdraw && e->wake_val == UINT32_MAX ? 1u : 0u) : (e->soccp_vote != 0u ? 1u : 0u);
 		}
-		char head[96];
-		size_t p = sm8750_rpmh_append_str(head, sizeof(head), 0u,
-		    pass == 0u ? "sm8750-rpmh: boot bus votes in DRV-2 (" : "sm8750-rpmh: HLOS BCMs with no vote yet (");
+		char head[160];
+		size_t p = sm8750_rpmh_append_str(head, sizeof(head), 0u, heads[pass]);
 		p = sm8750_rpmh_append_u32(head, sizeof(head), p, total);
-		(void)sm8750_rpmh_append_str(head, sizeof(head), p,
-		    pass == 0u ? ", 0 asleep, back at the wake): " : ", 0 asleep and after the wake): ");
+		(void)sm8750_rpmh_append_str(head, sizeof(head), p, tails[pass]);
 		struct sm8750_line_packer packer;
 		sm8750_line_packer_init_fixed(&packer, head, emit, ctx);
 		if (total == 0u) {
@@ -1615,6 +1764,8 @@ sm8750_rpmh_emit_boot_votes(const struct sm8750_rpmh_cache *c, sm8750_rpmh_line_
 			char item[56];
 			if (pass == 0u && e->boot_word) {
 				sm8750_rpmh_format_cmd(c, e->addr, e->wake_val, item, sizeof(item));
+			} else if (pass == 2u && e->soccp_vote != 0u) {
+				sm8750_rpmh_format_cmd(c, e->addr, e->soccp_vote, item, sizeof(item));
 			} else if (pass == 1u && e->bcm_withdraw && e->wake_val == UINT32_MAX) {
 				char name[24];
 				sm8750_rpmh_decode_addr(c, e->addr, name, sizeof(name));
@@ -1629,6 +1780,41 @@ sm8750_rpmh_emit_boot_votes(const struct sm8750_rpmh_cache *c, sm8750_rpmh_line_
 		}
 		sm8750_line_packer_finish(&packer);
 	}
+}
+
+/*
+ * What a proxy vote on an ARC sends through the AMC (sm8750_rpmh_proxy_arc): at least level over the HLOS's own awake
+ * vote in the cache, or with level UINT32_MAX that vote again (0 when no one named it). Linux's proxy power domains
+ * are one more vote rpmhpd aggregates with the others; DRV-2 keeps one word per ARC, so the proxy is the maximum
+ * with the cache's word and never enters the cache, and taking it back sends the cache's word.
+ */
+static inline uint32_t
+sm8750_rpmh_proxy_word(const struct sm8750_rpmh_cache *c, uint32_t addr, uint32_t level)
+{
+	uint32_t own = 0u;
+	for (uint32_t i = 0; i < c->count; i++) {
+		if (c->entries[i].addr == addr && c->entries[i].wake_val != UINT32_MAX) {
+			own = c->entries[i].wake_val;
+		}
+	}
+	return level == UINT32_MAX || level < own ? own : level;
+}
+
+/*
+ * The gate, read at every suspend's entry as Linux's pm prepare reads it before each flush: with the SoCCP in D3 the boot
+ * chain's bus votes leave the sleep set (0 asleep, the word again at the wake) and the SoCCP's path vote goes; otherwise
+ * both hold through this sleep, which keeps its path to DDR (and CX) up. Returns true when the sets change.
+ */
+static inline bool
+sm8750_rpmh_soccp_gate(struct sm8750_rpmh_cache *c, uint32_t dstate)
+{
+	const bool parked = sm8750_soccp_parked(dstate);
+	if (c->soccp_parked == parked) {
+		return false;
+	}
+	c->soccp_parked = parked;
+	c->dirty = true;
+	return true;
 }
 
 static inline void
