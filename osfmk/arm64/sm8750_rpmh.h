@@ -364,6 +364,17 @@ sm8750_soccp_dstate_name(uint32_t dstate)
 	return "unknown";
 }
 
+/*
+ * The SLEEP set takes an ARC nobody here votes to 0 and has no WAKE word for it, so from the first sleep on its vote
+ * is 0: Linux's end state for an unused domain, which rpmhpd_sync_state votes to 0 (ebi.lvl and nsp2.lvl have no
+ * consumer in sm8750.dtsi; mss.lvl and nsp.lvl are the modem's and the CDSP's, not started here). gfx.lvl and gmxc.lvl
+ * are the GPU's (the GX GDSC's power domains, sm8750.dtsi gxclkctl), voted by its driver. xo.lvl is the CXO clock's:
+ * Linux's clk-rpmh holds bi_tcxo on (3, clk-rpmh.c DEFINE_CLK_RPMH_ARC(bi_tcxo, "xo.lvl", 0x3, ...)) for its clock
+ * consumers while the CPUs run and lets it go before a suspend. Nothing here votes the clock, so the cache holds that
+ * vote: 3 at every wake, 0 asleep.
+ */
+#define SM8750_RPMH_XO_ON            3u
+
 static inline bool
 sm8750_rpmh_is_sm8750_arc_name(const uint8_t id[8], bool *is_adsp_proxy)
 {
@@ -1030,6 +1041,9 @@ sm8750_rpmh_seed_from_cmddb(struct sm8750_rpmh_cache *c, const void *blob, size_
 						e->is_adsp_proxy = adsp_proxy;
 						e->arc_withdraw = true;
 						e->sleep_val = 0u;
+						if (sm8750_rpmh_name_eq8(ent_id, "xo.lvl")) {
+							e->wake_val = SM8750_RPMH_XO_ON;
+						}
 						c->dirty = true;
 					}
 				}
