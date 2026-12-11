@@ -7,7 +7,7 @@
  *    reserved" to the kernel. Live, the system state (ss3) is decided on a reading taken at that decision: the idle loop reads
  *    the two words only when every other condition of ss3 already holds (the last CPU of all, its deadline, the latency holds),
  *    and a suspend reads them at its entry for its level. A slice not reserved at the decision keeps ss3 out (cl5 instead).
- * 2. A driver's cancel of the system sleep in progress (sm8750-sleep-cancel=1). The window opens when IOPMrootDomain starts to
+ * 2. A driver's cancel of the system sleep in progress. The window opens when IOPMrootDomain starts to
  *    take the drivers down (willNotifyPowerChildren, the sleep state) and is opened again, keeping what was asked, when
  *    IOCPUSleepKernel starts (before the platform sleep actions, the drivers' PreSleep); it shuts at the freeze, the last point
  *    where another thread can run. A cancel inside the window makes 0062's suspend return at once (before the park), or abort
@@ -121,7 +121,7 @@ sm8750_cancel_open(struct sm8750_cancel *c, uint32_t attempt, bool fresh, bool l
 	c->why[0] = '\0';
 }
 
-/* A driver's request. ENABLED: sm8750-sleep-cancel=1. */
+/* A driver's request. ENABLED: the system sleep is sm8750-sleep's. */
 static inline int
 sm8750_cancel_request(struct sm8750_cancel *c, bool enabled, const char *who, const char *why)
 {

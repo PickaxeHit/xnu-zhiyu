@@ -536,7 +536,7 @@ extern "C" bool sm8750_sleep_enabled(void);
 extern "C" int sm8750_s2idle_last_reason(void);
 extern "C" const char *sm8750_s2idle_reason_name(int reason);
 extern "C" void sm8750_sleep_system_up(void (*request_sleep)(void));
-/* k27 0064: a driver's cancel of the suspend in progress (sm8750-sleep-cancel=1) */
+/* k27 0064: a driver's cancel of the suspend in progress */
 extern "C" int sm8750_s2idle_cancel(const char *who, const char *why);
 extern "C" void sm8750_s2idle_cancel_window(bool fresh, bool lid_sleep);
 extern "C" void sm8750_s2idle_lid_opened(void);
@@ -10054,7 +10054,7 @@ IOPMrootDomain::callPlatformFunction(
 	/*
 	 * piano (k27 0064): a driver's cancel of the suspend in progress, without linking the kernel's sm8750_s2idle_cancel:
 	 * param1 = its name, param2 = the reason (C strings). Success: this suspend will not happen; Unsupported: refused
-	 * (sm8750-sleep-cancel=0, the sleep goes on); NotReady: no system sleep in progress; Busy: too late.
+	 * (no sm8750-sleep, the sleep goes on); NotReady: no system sleep in progress; Busy: too late.
 	 */
 	else if (functionName && functionName->isEqualTo("sm8750-sleep-cancel")) {
 		switch (sm8750_s2idle_cancel((const char *) param1, (const char *) param2)) {

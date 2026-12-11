@@ -48,9 +48,9 @@ bool sm8750_s2idle_take_wake_utc(unsigned long *secs, unsigned int *usecs);
 /* IOPMrootDomain, once boot completed and after every wake: the park threads, sm8750-sleep-test's next request. */
 void sm8750_sleep_system_up(void (*request_sleep)(void));
 /*
- * k27 0064: a driver's cancel of the suspend in progress (sm8750-sleep-cancel=1; arm64/sm8750_s2idle_policy.h). During its kOff or
+ * k27 0064: a driver's cancel of the suspend in progress (arm64/sm8750_s2idle_policy.h). During its kOff or
  * its PreSleep platform action; thread context. WHO / WHY (copied, at most 31 / 95 bytes) go to the console. Returns 0 when this
- * suspend will not happen (asked now or before), 1 refused (sm8750-sleep-cancel=0 or no sm8750-sleep: the sleep goes on), 2 no
+ * suspend will not happen (asked now or before), 1 refused (no sm8750-sleep: the sleep goes on), 2 no
  * system sleep in progress, 3 too late. Kexts that must not depend on this kernel ask IOPMrootDomain's callPlatformFunction(
  * "sm8750-sleep-cancel", false, who, why, NULL, NULL) instead (kIOReturnSuccess, kIOReturnUnsupported, kIOReturnNotReady,
  * kIOReturnBusy; an older kernel answers kIOReturnUnsupported).

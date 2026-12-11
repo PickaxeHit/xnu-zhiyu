@@ -2638,15 +2638,13 @@ sm8750_wait_power_release(bool *ipi)
 
 /* ==== k27 0064 begin: a driver's cancel of the suspend in progress ==== */
 /*
- * sm8750-sleep-cancel=1: a driver that cannot take part in this sleep (its hardware would not go down, or not come back) asks
+ * A driver that cannot take part in this sleep (its hardware would not go down, or not come back) asks
  * sm8750_s2idle_cancel(who, why), or IOPMrootDomain's callPlatformFunction("sm8750-sleep-cancel", who, why) without linking this
  * kernel, during its kOff (setPowerState) or its PreSleep platform action. The suspend then does not happen: it returns before
  * the park (or abandons the park, as for a CPU that does not park), the platform wake actions run, every driver is taken up
  * again and the wake reason is "erhai_board.cancelled". The window (sm8750_s2idle_policy.h) opens when the root domain starts taking
- * the drivers down and shuts at the freeze; outside it, or without the argument, the request is refused, logged, and the sleep
- * goes on as before. sm8750-sleep-cancel-test=N: the kernel itself asks, as a driver would, at PreSleep of suspend N.
+ * the drivers down and shuts at the freeze; outside it the request is refused, logged, and the sleep goes on as before. sm8750-sleep-cancel-test=N: the kernel itself asks, as a driver would, at PreSleep of suspend N.
  */
-static uint32_t sm8750_sleep_cancel_on;            /* sm8750-sleep-cancel=1 */
 static uint32_t sm8750_sleep_cancel_test;          /* sm8750-sleep-cancel-test=N */
 static struct sm8750_cancel sm8750_cancel;
 static SIMPLE_LOCK_DECLARE(sm8750_cancel_lock, 0);
@@ -2704,7 +2702,7 @@ sm8750_s2idle_cancel(const char *who, const char *why)
 		return SM8750_CANCEL_OFF;
 	}
 	boolean_t istate = sm8750_cancel_lock_take();
-	const int r = sm8750_cancel_request(&sm8750_cancel, sm8750_sleep_cancel_on == 1, w, y);
+	const int r = sm8750_cancel_request(&sm8750_cancel, true, w, y);
 	const uint32_t attempt = sm8750_cancel.attempt, callers = sm8750_cancel.callers;
 	const uint64_t refused = sm8750_cancel.refused;
 	memcpy(first, sm8750_cancel.who, sizeof(first));
@@ -2712,14 +2710,14 @@ sm8750_s2idle_cancel(const char *who, const char *why)
 	sm8750_cancel_lock_drop(istate);
 	if (r == SM8750_CANCEL_TAKEN) {
 		if (callers == 1) {
-			printf("sm8750-sleep: suspend %u cancelled by %s: %s (sm8750-sleep-cancel=1): nothing is suspended, the system wakes\n",
+			printf("sm8750-sleep: suspend %u cancelled by %s: %s: nothing is suspended, the system wakes\n",
 			    attempt, first, first_why);
 		} else {
 			printf("sm8750-sleep: suspend %u: %s also asks to cancel (%s); already cancelled by %s\n", attempt, w, y, first);
 		}
 	} else if (sm8750_cancel_refusal_logged(refused)) {
 		printf("sm8750-sleep: %s asks to cancel the suspend (%s): %s (refusal %llu)\n", w, y, r == SM8750_CANCEL_OFF ?
-		    "not honoured (sm8750-sleep-cancel=0): the sleep goes on" : r == SM8750_CANCEL_LATE ? "too late (the CPUs are frozen)" :
+		    "not honoured: the sleep goes on" : r == SM8750_CANCEL_LATE ? "too late (the CPUs are frozen)" :
 		    "no system sleep in progress", refused);
 	}
 	return r;
@@ -3097,8 +3095,8 @@ sm8750_sleep_format(char *buf, size_t len)
 		n += (size_t)snprintf(buf + n, len - n, " %s %llu", sm8750_wake_names[r], sm8750_sleep_reasons[r]);
 	}
 	if (n < len) {   /* k27 0064: the drivers' cancels; the island live or as read at boot */
-		n += (size_t)snprintf(buf + n, len - n, "; driver cancels %s (%llu cancelled, %llu refused); ", sm8750_sleep_cancel_on == 1 ?
-		    "on" : "off", sm8750_cancel.total, sm8750_cancel.refused);
+		n += (size_t)snprintf(buf + n, len - n, "; driver cancels %llu (%llu refused); ", sm8750_cancel.total,
+		    sm8750_cancel.refused);
 	}
 	if (n < len) {
 		n += sm8750_llcc_line(buf + n, len - n);
@@ -3177,7 +3175,6 @@ sm8750_sleep_init(void)
 		sm8750_gpio_kbd_status = SM8750_GPIO_KBD_STATUS;
 	}
 	PE_parse_boot_argn("sm8750-sleep-test-count", &sm8750_sleep_test_count, sizeof(sm8750_sleep_test_count));
-	PE_parse_boot_argn("sm8750-sleep-cancel", &sm8750_sleep_cancel_on, sizeof(sm8750_sleep_cancel_on));            /* k27 0064 */
 	PE_parse_boot_argn("sm8750-sleep-cancel-test", &sm8750_sleep_cancel_test, sizeof(sm8750_sleep_cancel_test));
 	if (sm8750_sleep_poll_ms < 20) {
 		sm8750_sleep_poll_ms = 20;
@@ -3203,13 +3200,9 @@ sm8750_sleep_init(void)
 	if (sm8750_llcc_live && sm8750_sleep_state >= 3 && level < 3) {
 		printf("sm8750-sleep: ss3 while suspended once the LLCC island reads reserved at a suspend's entry (sm8750-llcc-island-live=1)\n");
 	}
-	if (sm8750_sleep_cancel_on == 1) {   /* k27 0064 */
-		printf("sm8750-sleep: a driver may cancel the suspend in progress (sm8750-sleep-cancel=1): during its kOff or PreSleep, "
-		    "IOPMrootDomain's \"sm8750-sleep-cancel\" or sm8750_s2idle_cancel()\n");
-	}
 	if (sm8750_sleep_cancel_test != 0) {
-		printf("sm8750-sleep: sm8750-sleep-cancel-test=%u: suspend %u is cancelled at its PreSleep by the kernel's test caller%s\n",
-		    sm8750_sleep_cancel_test, sm8750_sleep_cancel_test, sm8750_sleep_cancel_on == 1 ? "" : " (refused: sm8750-sleep-cancel=0)");
+		printf("sm8750-sleep: sm8750-sleep-cancel-test=%u: suspend %u is cancelled at its PreSleep by the kernel's test caller\n",
+		    sm8750_sleep_cancel_test, sm8750_sleep_cancel_test);
 	}
 }
 STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, sm8750_sleep_init);
