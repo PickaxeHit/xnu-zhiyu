@@ -46,6 +46,19 @@ struct sm8750_pm_pick {
 	bool     ss3_ok;                /* the LLCC island is reserved (or overridden) */
 };
 
+/*
+ * After CPU_SUSPEND returned R for a level: whether the level goes off for this CPU. Only INVALID_PARAMETERS (PSCI DEN0022 5.4.2):
+ * the firmware refuses the level's power_state, a constant of the DT, so every later call gets the same answer. DENIED (OS-initiated
+ * coordination) and a return at once (a pending wakeup: a retention state returns on any wakeup event) keep it, as in Linux, whose
+ * cpuidle core only counts a rejected entry.
+ */
+#define SM8750_PSCI_INVALID_PARAMETERS   (-2)
+static inline bool
+sm8750_pm_level_off(int64_t r)
+{
+	return r == SM8750_PSCI_INVALID_PARAMETERS;
+}
+
 static inline bool
 sm8750_pm_fits(uint64_t now, uint64_t until, uint64_t residency)
 {

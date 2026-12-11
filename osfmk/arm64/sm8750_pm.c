@@ -26,7 +26,7 @@
  * HLOS gets 3). Here: OSI is set at boot (PSCI_SET_SUSPEND_MODE from the boot CPU before any CPU_SUSPEND) for N >= 2 unless
  * sm8750-cpuidle-pc=1; this CPU's next timer deadline and its cluster's (or every CPU's) must leave the state's min-residency;
  * a DENIED (another CPU woke) falls back to the CPU state at once. Level 3 needs the LLCC island slice reserved
- * (sm8750_llcc_island_ok). A state PSCI rejects as invalid 16 times in a row is disabled for that CPU.
+ * (sm8750_llcc_island_ok). A state PSCI rejects as INVALID_PARAMETERS is disabled for that CPU (sm8750_pm_level_off).
  *
  * Choice: the deepest enabled level up to sm8750-cpuidle=N whose min-residency fits before the CPU's next timer deadline
  * (cpu_data rtcPop, what XNU programmed the decrementer with) and whose exit latency fits every latency hold
@@ -104,7 +104,6 @@ extern uint32_t ml_psci_conduit;          /* k27 0053: 1 HVC, 2 SMC (the ADT's /
 #define PSCI_SYSTEM_SUSPEND64   0xC400000EULL
 #define PSCI_SET_SUSPEND_MODE   0x8400000FULL
 #define PSCI_STAT_COUNT64       0xC4000011ULL
-#define PSCI_E_INVALID          (-2)
 #define PSCI_E_DENIED           (-3)
 
 /* A PSCI or vendor-hypervisor call through the conduit; SMCCC lets the callee clobber x0-x17. */
@@ -145,8 +144,6 @@ struct sm8750_idle_cpu {
 	uint64_t ticks[SM8750_IDLE_LEVELS];      /* time in the state, counter ticks */
 	uint64_t rejected[SM8750_IDLE_LEVELS];
 	uint64_t denied[SM8750_IDLE_LEVELS];
-	uint32_t consecutive[SM8750_IDLE_LEVELS];
-	uint32_t quick[SM8750_IDLE_LEVELS];      /* returns in a row too quick to have suspended */
 	uint8_t  disabled[SM8750_IDLE_LEVELS];
 	int64_t  last_error;
 	uint64_t reset_resumes;
@@ -168,7 +165,6 @@ static _Atomic int sm8750_cpuidle_cur;      /* the level in force (machdep.sm875
 static bool sm8750_cpuidle_pd;              /* sm8750-cpuidle-pd=1 */
 static uint32_t sm8750_cpuidle_period = 60; /* sm8750-cpuidle-period=S */
 static uint64_t sm8750_resume_pa;           /* the entry point for a power-down: the reset vector */
-static uint64_t sm8750_quick_ticks = 192;   /* 10 us of the 19.2 MHz counter (set from CNTFRQ at boot) */
 static thread_call_t sm8750_cpuidle_call;
 
 /* The domains: the CPUs in a PSCI state (or about to enter one), their next deadlines, and the CPUs of each cluster. */
@@ -1166,13 +1162,11 @@ sm8750_idle_do(cpu_data_t *cdp, struct sm8750_idle_cpu *pc, int level, uint32_t 
 			pc->pd_pending = 1;
 			__builtin_arm_dsb(DSB_SY);
 		}
-		uint64_t called = sm8750_counter();
 		int64_t r = (int64_t)sm8750_pm_call(PSCI_CPU_SUSPEND64, param, sm8750_resume_pa, (uint64_t)cpu);
 		if (r == PSCI_E_DENIED && level >= 2) {
 			/* OSI: a CPU of the domain was not suspended after all; this CPU's own state instead */
 			pc->denied[level]++;
 			level = 1;
-			called = sm8750_counter();
 			r = (int64_t)sm8750_pm_call(PSCI_CPU_SUSPEND64, pc->table[1].param, sm8750_resume_pa, (uint64_t)cpu);
 		}
 		pc->pd_pending = 0;
@@ -1180,23 +1174,12 @@ sm8750_idle_do(cpu_data_t *cdp, struct sm8750_idle_cpu *pc, int level, uint32_t 
 		if (r != 0) {
 			pc->rejected[level]++;
 			pc->last_error = r;
-			if (r == PSCI_E_INVALID && ++pc->consecutive[level] >= 16) {
+			if (sm8750_pm_level_off(r)) {
 				pc->disabled[level] = 1;
 			}
 			__builtin_arm_dsb(DSB_SY);
 			__builtin_arm_wfi();
 			level = 0;
-		} else if (sm8750_counter() - called < sm8750_quick_ticks && __builtin_arm_rsr64("ISR_EL1") == 0) {
-			/* Back at once with nothing pending: a CPU_SUSPEND that did not suspend would turn the idle loop into a spin
-			 * of SMCs, so 64 of these in a row turn the level off for this CPU (WFI blocks until an interrupt). */
-			pc->consecutive[level] = 0;
-			if (++pc->quick[level] >= 64) {
-				pc->disabled[level] = 1;
-				pc->last_error = 1;   /* "quick": shown in the summary as last error 1 */
-			}
-		} else {
-			pc->consecutive[level] = 0;
-			pc->quick[level] = 0;
 		}
 	} else {
 		__builtin_arm_dsb(DSB_SY);
@@ -1413,7 +1396,6 @@ sm8750_pm_domains_setup(int deepest)
 		}
 	}
 	sm8750_resume_pa = ml_static_vtop((vm_offset_t)&LowResetVectorBase);
-	sm8750_quick_ticks = __builtin_arm_rsr64("CNTFRQ_EL0") / 100000;
 	uint32_t pc_mode = 0;
 	PE_parse_boot_argn("sm8750-cpuidle-pc", &pc_mode, sizeof(pc_mode));
 	if (deepest < 2 || sm8750_osi || sm8750_osi_result != 1 || pc_mode == 1) {
