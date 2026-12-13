@@ -4393,16 +4393,25 @@ vm_page_free_reserve(
 	int pages)
 {
 	int             free_after_reserve;
+#if XNU_TARGET_OS_OSX
+	/* Scale 16 KiB Apple Silicon page limits 4x on 4 KiB arm64 for equal MiB headroom. */
+	const int       page_scale = (PAGE_SHIFT == 12) ? 4 : 1;
+#else
+	const int       page_scale = 1;
+#endif
+	const int       reserved_limit = VM_PAGE_FREE_RESERVED_LIMIT * page_scale;
+	const int       min_limit = VM_PAGE_FREE_MIN_LIMIT * page_scale;
+	const int       target_limit = VM_PAGE_FREE_TARGET_LIMIT * page_scale;
 
 	if (VM_CONFIG_COMPRESSOR_IS_PRESENT) {
-		if ((vm_page_free_reserved + pages + COMPRESSOR_FREE_RESERVED_LIMIT) >= (VM_PAGE_FREE_RESERVED_LIMIT + COMPRESSOR_FREE_RESERVED_LIMIT)) {
-			vm_page_free_reserved = VM_PAGE_FREE_RESERVED_LIMIT + COMPRESSOR_FREE_RESERVED_LIMIT;
+		if ((vm_page_free_reserved + pages + COMPRESSOR_FREE_RESERVED_LIMIT) >= (reserved_limit + COMPRESSOR_FREE_RESERVED_LIMIT)) {
+			vm_page_free_reserved = reserved_limit + COMPRESSOR_FREE_RESERVED_LIMIT;
 		} else {
 			vm_page_free_reserved += (pages + COMPRESSOR_FREE_RESERVED_LIMIT);
 		}
 	} else {
-		if ((vm_page_free_reserved + pages) >= VM_PAGE_FREE_RESERVED_LIMIT) {
-			vm_page_free_reserved = VM_PAGE_FREE_RESERVED_LIMIT;
+		if ((vm_page_free_reserved + pages) >= reserved_limit) {
+			vm_page_free_reserved = reserved_limit;
 		} else {
 			vm_page_free_reserved += pages;
 		}
@@ -4412,15 +4421,15 @@ vm_page_free_reserve(
 	vm_page_free_min = vm_page_free_reserved +
 	    VM_PAGE_FREE_MIN(free_after_reserve);
 
-	if (vm_page_free_min > VM_PAGE_FREE_MIN_LIMIT) {
-		vm_page_free_min = VM_PAGE_FREE_MIN_LIMIT;
+	if (vm_page_free_min > min_limit) {
+		vm_page_free_min = min_limit;
 	}
 
 	vm_page_free_target = vm_page_free_reserved +
 	    VM_PAGE_FREE_TARGET(free_after_reserve);
 
-	if (vm_page_free_target > VM_PAGE_FREE_TARGET_LIMIT) {
-		vm_page_free_target = VM_PAGE_FREE_TARGET_LIMIT;
+	if (vm_page_free_target > target_limit) {
+		vm_page_free_target = target_limit;
 	}
 
 	if (vm_page_free_target < vm_page_free_min + 5) {
