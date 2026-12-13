@@ -10403,7 +10403,11 @@ zone_leaks(const char * zoneName, uint32_t nameLen, leak_site_proc proc)
 
 	zone_unlock(zone);
 
+#if IOTRACKING
 	zone_leaks_scan(array, count, (uint32_t)zone_elem_outer_size(zone), &found);
+#else
+	found = 0;
+#endif
 	assert(found <= count);
 
 	for (idx = 0; idx < count; idx++) {
