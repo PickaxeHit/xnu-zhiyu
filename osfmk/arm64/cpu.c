@@ -168,6 +168,7 @@ static uint32_t idle_proximate_io_wfe_masked = 0;
 #endif
 uint32_t idle_wfe_poll = IDLE_WFE_POLL_DEFAULT;
 
+extern uint32_t virt_pc_sample_period;
 /* bring-up (pc-sample): the idle loop's WFI and its blocking time, summed over all CPUs */
 uint64_t virt_idle_entries, virt_wfi_entries, virt_wfi_ticks;
 /* bring-up (pc-sample): how each cpu_idle() entry leaves - 0 disallowed, 1 WFE-recommendation, 2 proximate timer, 3 WFI */
@@ -511,14 +512,20 @@ cpu_idle(void)
 
 	if (__improbable((!idle_enable))) {
 		idle_disallowed = true;
-		os_atomic_inc(&virt_idle_disallowed[0], relaxed);
+		if (__improbable(virt_pc_sample_period != 0)) {
+			os_atomic_inc(&virt_idle_disallowed[0], relaxed);
+		}
 	} else if (__improbable(cpu_data_ptr->cpu_signal & SIGPdisabled)) {
 		idle_disallowed = true;
-		os_atomic_inc(&virt_idle_disallowed[1], relaxed);
+		if (__improbable(virt_pc_sample_period != 0)) {
+			os_atomic_inc(&virt_idle_disallowed[1], relaxed);
+		}
 	}
 
 	if (__improbable(idle_disallowed)) {
-		os_atomic_inc(&virt_idle_exit[0], relaxed);
+		if (__improbable(virt_pc_sample_period != 0)) {
+			os_atomic_inc(&virt_idle_exit[0], relaxed);
+		}
 		Idle_load_context();
 	}
 
@@ -568,7 +575,9 @@ cpu_idle(void)
 			 * reevaluate scheduler rebalance.
 			 * Back to machine_idle()
 			 */
-			os_atomic_inc(&virt_idle_exit[1], relaxed);
+			if (__improbable(virt_pc_sample_period != 0)) {
+				os_atomic_inc(&virt_idle_exit[1], relaxed);
+			}
 			Idle_load_context();
 		}
 	}
@@ -585,7 +594,9 @@ cpu_idle(void)
 		}
 		if (idle_wfe_poll) {
 			/* Back to machine_idle() */
-			os_atomic_inc(&virt_idle_exit[2], relaxed);
+			if (__improbable(virt_pc_sample_period != 0)) {
+				os_atomic_inc(&virt_idle_exit[2], relaxed);
+			}
 			Idle_load_context();
 		}
 		/* else: the timer is the reason to idle, and WFI waits for it (and for any interrupt) blocked */
@@ -641,13 +652,15 @@ cpu_idle(void)
 #endif
 		__builtin_arm_dsb(DSB_SY);
 		{
-			/* bring-up (pc-sample): how long WFI actually blocks and how often the idle loop reaches it. A WFI that returns
-			 * at once on a vCPU that reports itself idle means the hypervisor does not block the vCPU in it. */
 			extern uint64_t virt_idle_entries, virt_wfi_ticks, virt_wfi_entries;
-			uint64_t before = mach_absolute_time();
-			os_atomic_inc(&virt_wfi_entries, relaxed);
-			os_atomic_inc(&virt_idle_entries, relaxed);
-			os_atomic_inc(&virt_idle_exit[3], relaxed);
+			bool sample = __improbable(virt_pc_sample_period != 0);
+			uint64_t before = 0;
+			if (__improbable(sample)) {
+				before = mach_absolute_time();
+				os_atomic_inc(&virt_wfi_entries, relaxed);
+				os_atomic_inc(&virt_idle_entries, relaxed);
+				os_atomic_inc(&virt_idle_exit[3], relaxed);
+			}
 #if HAS_RETENTION_STATE
 			arm64_retention_wfi();
 #else
@@ -659,7 +672,9 @@ cpu_idle(void)
 #endif
 			__builtin_arm_wfi();
 #endif
-			os_atomic_add(&virt_wfi_ticks, mach_absolute_time() - before, relaxed);
+			if (__improbable(sample)) {
+				os_atomic_add(&virt_wfi_ticks, mach_absolute_time() - before, relaxed);
+			}
 		}
 
 #if defined(APPLETYPHOON)

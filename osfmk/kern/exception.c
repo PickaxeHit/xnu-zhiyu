@@ -434,7 +434,7 @@ STARTUP(THREAD_CALL, STARTUP_RANK_LAST, virt_sample_init);
  * processes with the most samples (kernel and user) and the hottest kernel pcs (16-byte granules), then starts again: where the
  * CPU time of a guest that keeps every vCPU busy goes.
  */
-static TUNABLE(uint32_t, virt_pc_sample_period, "pc-sample", 0);
+TUNABLE(uint32_t, virt_pc_sample_period, "pc-sample", 0);
 #define VIRT_PC_SLOTS 4096
 #define VIRT_PC_TASKS 64
 static struct virt_pc_bin { uint64_t pc; uint32_t count; } *virt_pc_hist;   /* VIRT_PC_SLOTS, allocated: static data must stay small */

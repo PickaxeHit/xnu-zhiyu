@@ -16,16 +16,15 @@
 #endif
 #define BCM2837_BRINGUP
 
-/* XNU_VM_GUEST_TLB (k27/build-kernel27.sh): a guest of a hypervisor that does not flush a CPU's TLB when another vCPU of the VM
- * comes to run there (Gunyah on the piano: the vCPUs are host threads the host migrates). No correctness may rest on core-local
- * TLB invalidation then: 16-bit ASIDs, one per address space and broadcast-flushed before reuse (with 8-bit ones address spaces
- * share an ASID, told apart by per-CPU bookkeeping and core-local flushes: processes read each other's pages after a migration),
- * and non-global shared-region mappings (pmap.c), whose global entries were also only flushed core-locally. */
-#ifndef XNU_VM_GUEST_TLB
-#define XNU_VM_GUEST_TLB 1   /* the piano's k27 is only ever such a guest; here, so assembly (TCR_EL1.AS) agrees with C */
-#endif
-#if XNU_VM_GUEST_TLB
+/* Bare-metal SM8750 uses 16-bit hardware ASIDs without vCPU migration, so nested shared-region
+ * PTEs can remain global; hypervisor guests still force non-global entries via XNU_VM_GUEST_TLB. */
 #define HAS_16BIT_ASID 1
+#ifndef XNU_VM_GUEST_TLB
+#if defined(XNU_VM_GUEST)
+#define XNU_VM_GUEST_TLB XNU_VM_GUEST
+#else
+#define XNU_VM_GUEST_TLB 1
+#endif
 #endif
 #define ARM_ARCH_TIMER
 
