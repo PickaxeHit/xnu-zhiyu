@@ -442,6 +442,9 @@ extern void vm_compressor_kdp_teardown(void);
 
 #if !XNU_TARGET_OS_OSX
 #define COMPRESSOR_FREE_RESERVED_LIMIT          28
+#elif defined(__arm64__)
+/* Scale 16 KiB Apple Silicon's 128-page (2 MiB) reserve 4x on 4 KiB arm64. */
+#define COMPRESSOR_FREE_RESERVED_LIMIT          ((PAGE_SHIFT == 12) ? 512 : 128)
 #else /* !XNU_TARGET_OS_OSX */
 #define COMPRESSOR_FREE_RESERVED_LIMIT          128
 #endif /* !XNU_TARGET_OS_OSX */
