@@ -2860,7 +2860,9 @@ compressor_needs_to_swap()
 	/*
 	 * Thrashing detection disabled.
 	 */
+#if CONFIG_JETSAM
 	bool compressor_is_thrashing = false; /* port: still read after the label below */
+#endif /* CONFIG_JETSAM */
 #else /* (XNU_TARGET_OS_OSX && __arm64__) */
 
 	bool compressor_is_thrashing = vm_compressor_is_thrashing();
