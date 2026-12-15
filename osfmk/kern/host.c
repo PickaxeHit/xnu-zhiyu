@@ -828,17 +828,19 @@ vm_stats(void *info, unsigned int *count)
 	natural_t speculative_count = vm_page_speculative_count;
 	natural_t throttled_count = vm_page_throttled_count;
 
-	if (*count > HOST_VM_INFO64_COUNT) {
+	/* The HOST_VM_INFO64 count of macOS 27.3's libraries: a newer revision, of which this kernel fills its own part. */
+	const mach_msg_type_number_t newest_user_count = 104;
+	if (*count > newest_user_count) {
 		vm_log_error("host_statistics64() count is larger than expected "
-		    "(actual:%u > HOST_VM_INFO64_COUNT:%u). This is most likely a bug in "
+		    "(actual:%u > %u). This is most likely a bug in "
 		    "%s [%d] and is likely to result in memory corruption. The buffer count "
 		    "must be passed in units of integer_t's. HOST_VM_INFO64_COUNT may be "
 		    "used as shorthand.\n",
-		    *count, HOST_VM_INFO64_COUNT,
+		    *count, newest_user_count,
 		    task_best_name(current_task()), task_pid(current_task()));
 		DTRACE_VM2(vm_stats_bad_count,
 		    uint, *count,
-		    uint, HOST_VM_INFO64_COUNT);
+		    uint, newest_user_count);
 	}
 
 	if (*count < HOST_VM_INFO64_REV0_COUNT) {
