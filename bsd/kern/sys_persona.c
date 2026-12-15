@@ -397,6 +397,45 @@ kpersona_pidinfo_syscall(user_addr_t idp, user_addr_t infop)
 }
 
 static int
+kpersona_pidinfo_audit_token_syscall(user_addr_t idp, user_addr_t infop)
+{
+	int error;
+	audit_token_t token;
+	proc_t proc;
+	struct persona *persona;
+	struct kpersona_info kinfo;
+
+	error = copyin(idp, &token, sizeof(token));
+	if (error) {
+		return error;
+	}
+
+	proc = proc_find_audit_token(token);
+	if (proc == PROC_NULL) {
+		return ESRCH;
+	}
+
+	if (!kauth_cred_issuser(kauth_cred_get()) && proc != current_proc()) {
+		proc_rele(proc);
+		return EPERM;
+	}
+
+	persona = proc_persona_get(proc);
+	proc_rele(proc);
+	if (!persona) {
+		return ESRCH;
+	}
+
+	kpersona_populate(&kinfo, persona);
+
+	persona_put(persona);
+
+	error = kpersona_copyout(&kinfo, infop);
+
+	return error;
+}
+
+static int
 kpersona_find_syscall(user_addr_t infop, user_addr_t idp, user_addr_t idlenp)
 {
 	int error;
@@ -495,6 +534,9 @@ persona(__unused proc_t p, struct persona_args *pargs, __unused int32_t *retval)
 		break;
 	case PERSONA_OP_PIDINFO:
 		error = kpersona_pidinfo_syscall(idp, infop);
+		break;
+	case PERSONA_OP_PIDINFO_AUDIT_TOKEN:
+		error = kpersona_pidinfo_audit_token_syscall(idp, infop);
 		break;
 	case PERSONA_OP_FIND:
 	case PERSONA_OP_FIND_BY_TYPE:
