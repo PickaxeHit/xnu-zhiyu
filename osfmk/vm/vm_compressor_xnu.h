@@ -586,6 +586,7 @@ extern bool vm_compressor_swapout_conditions_met(void);
 extern bool vm_compressor_low_on_space(void);
 extern bool vm_compressor_compressed_pages_nearing_limit(void);
 extern bool vm_compressor_out_of_space(void);
+extern vm_map_size_t vm_compressor_fit_kva(vm_map_size_t avail_va);
 
 #if HAS_MTE
 // number of tagged pages ever sent to the compressor

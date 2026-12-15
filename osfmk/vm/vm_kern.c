@@ -3076,6 +3076,33 @@ kmem_add_extra_claims(struct mach_vm_range km_range)
 	};
 
 	/*
+	 * Bound the compressor submap against the actual remaining kernel VA
+	 * hole (after all other fixed/dynamic claims, including kmem_io) so
+	 * kmem_ptr and kmem_data always keep at least half of the remaining VA.
+	 */
+	{
+		uint32_t compressor_idx = UINT32_MAX;
+		vm_map_size_t other_claims = 0;
+
+		for (uint32_t i = 0; i < kmem_claim_count; i++) {
+			struct kmem_range_startup_spec sp_i = kmem_claims[i];
+
+			if (strcmp(sp_i.kc_name, "compressor") == 0) {
+				compressor_idx = i;
+			} else {
+				other_claims += kmem_claim_to_allocation_size(
+					sp_i.kc_size, /* known_last */ false);
+			}
+		}
+		if (compressor_idx != UINT32_MAX) {
+			vm_map_size_t avail_va = (free_size > other_claims) ?
+				(free_size - other_claims) : 0;
+			kmem_claims[compressor_idx].kc_size =
+				vm_compressor_fit_kva(avail_va);
+		}
+	}
+
+	/*
 	 * Determine size of data and pointer kmem_ranges
 	 */
 	for (uint32_t i = 0; i < kmem_claim_count; i++) {

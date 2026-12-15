@@ -75,6 +75,7 @@
 #endif /* HAS_MTE */
 
 #include <IOKit/IOHibernatePrivate.h>
+#include "vm_compressor_kva_policy.h"
 
 /*
  * The segment buffer size is a tradeoff.
@@ -967,6 +968,51 @@ STARTUP(KMEM, STARTUP_RANK_FIRST, vm_compressor_set_size);
 KMEM_RANGE_REGISTER_DYNAMIC(compressor, &compressor_range, ^() {
 	return compressor_size;
 });
+
+vm_map_size_t
+vm_compressor_fit_kva(vm_map_size_t avail_va)
+{
+	vm_size_t c_segments_arr_size = 0;
+	uint64_t fixed_overhead = c_seg_bufsize;
+	uint32_t new_limit;
+
+	if (vm_compression_limit != 0) {
+		return compressor_size;
+	}
+
+#if RECORD_THE_COMPRESSED_DATA
+	fixed_overhead += (uint64_t)c_seg_allocsize + ((uint64_t)PAGE_SIZE * 2ULL);
+#endif /* RECORD_THE_COMPRESSED_DATA */
+
+	new_limit = vm_compressor_kva_cap_segments(avail_va, c_segments_limit,
+	    c_seg_allocsize, (uint32_t)sizeof(union c_segu), fixed_overhead,
+	    VM_MAP_PAGE_SIZE(kernel_map));
+	if (new_limit == c_segments_limit) {
+		return compressor_size;
+	}
+	if (new_limit == 0) {
+		panic("vm_compressor_fit_kva: insufficient kernel VA (%llu) for compressor",
+		    (unsigned long long)avail_va);
+	}
+
+	c_segments_limit = new_limit;
+	compressor_pool_size = (uint64_t)new_limit * (uint64_t)c_seg_allocsize;
+	c_segments_nearing_limit = (uint32_t)(((uint64_t)new_limit * 98ULL) / 100ULL);
+	c_segment_pages_compressed_limit = (new_limit * (c_seg_bufsize / PAGE_SIZE) * compressor_pool_multiplier);
+	if (c_segment_pages_compressed_limit < (uint32_t)(max_mem / PAGE_SIZE)) {
+		c_segment_pages_compressed_limit = (uint32_t)(max_mem / PAGE_SIZE);
+	}
+	c_segment_pages_compressed_nearing_limit = (uint32_t)(((uint64_t)c_segment_pages_compressed_limit * 98ULL) / 100ULL);
+
+	c_segments_arr_size = vm_map_round_page((sizeof(union c_segu) * c_segments_limit), VM_MAP_PAGE_MASK(kernel_map));
+	c_buffers_size = vm_map_round_page(((vm_size_t)c_seg_allocsize * (vm_size_t)c_segments_limit), VM_MAP_PAGE_MASK(kernel_map));
+	compressor_size = c_segments_arr_size + c_buffers_size + c_seg_bufsize;
+#if RECORD_THE_COMPRESSED_DATA
+	compressor_size += (vm_size_t)c_seg_allocsize + (PAGE_SIZE * 2);
+#endif /* RECORD_THE_COMPRESSED_DATA */
+	assert(compressor_size <= avail_va / 2ULL);
+	return compressor_size;
+}
 
 bool
 osenvironment_is_diagnostics(void)
