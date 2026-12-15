@@ -1167,18 +1167,18 @@
 #define T0SZ_HW 17ULL
 #endif
 #define TCR_EL1_BASE \
-	(TCR_IPS_VALUE | TCR_SH0_OUTER | TCR_ORGN0_WRITEBACK |         \
+	(TCR_IPS_VALUE | TCR_SH0_INNER | TCR_ORGN0_WRITEBACK |         \
 	 TCR_IRGN0_WRITEBACK | (T0SZ_HW << TCR_T0SZ_SHIFT) |          \
-	 TCR_SH1_OUTER | TCR_ORGN1_WRITEBACK | \
+	 TCR_SH1_INNER | TCR_ORGN1_WRITEBACK | \
 	 TCR_IRGN1_WRITEBACK | (TCR_TG1_GRANULE_SIZE) |                 \
 	 TCR_TBI0_TOPBYTE_IGNORED | (TCR_TBID0_ENABLE) | TCR_E0PD_VALUE | \
 	 TCR_EL1_DTBI | TCR_EL1_ASID | TCR_EL1_EXTRA)
 
 #if __ARM64_PMAP_SUBPAGE_L1__ && CONFIG_SPTM
 #define TCR_EL1_BASE_BOOT \
-	(TCR_IPS_VALUE | TCR_SH0_OUTER | TCR_ORGN0_WRITEBACK |         \
+	(TCR_IPS_VALUE | TCR_SH0_INNER | TCR_ORGN0_WRITEBACK |         \
 	 TCR_IRGN0_WRITEBACK | (T0SZ_EARLY_BOOT << TCR_T0SZ_SHIFT) |          \
-	 TCR_SH1_OUTER | TCR_ORGN1_WRITEBACK | \
+	 TCR_SH1_INNER | TCR_ORGN1_WRITEBACK | \
 	 TCR_IRGN1_WRITEBACK | (TCR_TG1_GRANULE_SIZE) |                 \
 	 TCR_TBI0_TOPBYTE_IGNORED | (TCR_TBID0_ENABLE) | TCR_E0PD_VALUE | \
 	 TCR_EL1_DTBI | TCR_EL1_ASID | TCR_EL1_EXTRA)
@@ -1858,7 +1858,8 @@
 #define SH_NONE         0x0 /* Non shareable  */
 #define SH_NONE         0x0 /* Device shareable */
 #define SH_DEVICE       0x2 /* Normal memory Inner non shareable - Outer non shareable */
-#define SH_OUTER_MEMORY 0x2 /* Normal memory Inner shareable - Outer shareable */
+/* XNU maps all normal memory with SH_OUTER_MEMORY; use Inner Shareable, as Linux arm64 does (PTE_SHARED, TCR_SHARED). */
+#define SH_OUTER_MEMORY 0x3
 #define SH_INNER_MEMORY 0x3 /* Normal memory Inner shareable - Outer non shareable */
 
 #if HAS_MTE
