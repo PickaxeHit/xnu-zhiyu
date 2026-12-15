@@ -839,6 +839,12 @@ machine_work_interval_notify(__unused thread_t thread,
 {
 }
 
+void
+machine_work_interval_ctl(__unused thread_t thread, __unused uint32_t operation,
+    __unused struct kern_work_interval_instance_args *kwii_args)
+{
+}
+
 
 void
 machine_switch_perfcontrol_context(__unused perfcontrol_event event,

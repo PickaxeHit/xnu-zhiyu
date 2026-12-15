@@ -62,6 +62,7 @@ work_interval_ctl(__unused proc_t p, struct work_interval_ctl_args *uap,
 	int             error = 0;
 	kern_return_t   kret = KERN_SUCCESS;
 	struct work_interval_notification notification;
+	struct work_interval_instance_params instance_params;
 
 	struct work_interval_create_params create_params;
 	struct kern_work_interval_create_args create_args;
@@ -277,6 +278,42 @@ work_interval_ctl(__unused proc_t p, struct work_interval_ctl_args *uap,
 			return EINVAL;
 		}
 
+		break;
+	case WORK_INTERVAL_OPERATION_START:
+	case WORK_INTERVAL_OPERATION_UPDATE:
+	case WORK_INTERVAL_OPERATION_FINISH:
+		if (uap->arg == USER_ADDR_NULL || uap->work_interval_id == 0) {
+			return EINVAL;
+		}
+
+		if (uap->len < sizeof(instance_params)) {
+			return EINVAL;
+		}
+
+		if ((error = copyin(uap->arg, &instance_params, sizeof(instance_params)))) {
+			return error;
+		}
+
+		struct kern_work_interval_instance_args kwii_args = {
+			.work_interval_id   = uap->work_interval_id,
+			.instance_id        = instance_params.wiip_instance_id,
+			.start              = instance_params.wiip_start,
+			.finish             = instance_params.wiip_finish,
+			.deadline           = instance_params.wiip_deadline,
+			.complexity         = instance_params.wiip_complexity,
+			.create_flags       = instance_params.wiip_create_flags,
+		};
+
+		kret = kern_work_interval_instance_ctl(current_thread(), operation, &kwii_args);
+		if (kret != KERN_SUCCESS) {
+			return EINVAL;
+		}
+
+		if (operation == WORK_INTERVAL_OPERATION_START) {
+			error = copyout(&kwii_args.instance_id,
+			    uap->arg + offsetof(struct work_interval_instance_params, wiip_instance_id),
+			    sizeof(kwii_args.instance_id));
+		}
 		break;
 	case WORK_INTERVAL_OPERATION_JOIN:
 		if (uap->arg != USER_ADDR_NULL) {

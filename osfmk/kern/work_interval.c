@@ -1093,6 +1093,37 @@ kern_work_interval_notify(thread_t thread, struct kern_work_interval_args* kwi_a
 	return KERN_SUCCESS;
 }
 
+kern_return_t
+kern_work_interval_instance_ctl(thread_t thread, uint32_t operation,
+    struct kern_work_interval_instance_args *kwii_args)
+{
+	assert(thread == current_thread());
+	assert(kwii_args->work_interval_id != 0);
+
+	struct work_interval *work_interval = thread->th_work_interval;
+
+	if (work_interval == NULL ||
+	    work_interval->wi_id != kwii_args->work_interval_id) {
+		return KERN_INVALID_ARGUMENT;
+	}
+
+	task_t task = current_task();
+
+	if (work_interval->wi_creator_uniqueid != get_task_uniqueid(task) ||
+	    work_interval->wi_creator_pidversion != get_task_version(task)) {
+		return KERN_INVALID_ARGUMENT;
+	}
+
+	/* The performance controller assigns the instance ID; none leaves it 0. */
+	if (operation == WORK_INTERVAL_OPERATION_START) {
+		kwii_args->instance_id = 0;
+	}
+
+	machine_work_interval_ctl(thread, operation, kwii_args);
+
+	return KERN_SUCCESS;
+}
+
 /* Start at 1, 0 is not a valid work interval ID */
 static _Atomic uint64_t unique_work_interval_id = 1;
 

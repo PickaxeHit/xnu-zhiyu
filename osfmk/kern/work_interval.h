@@ -51,6 +51,16 @@ struct kern_work_interval_args {
 	uint16_t urgency;
 };
 
+struct kern_work_interval_instance_args {
+	uint64_t work_interval_id;
+	uint64_t instance_id;   /* out param for START, in param for UPDATE and FINISH */
+	uint64_t start;
+	uint64_t finish;
+	uint64_t deadline;
+	uint64_t complexity;
+	uint32_t create_flags;
+};
+
 struct kern_work_interval_create_args {
 	uint64_t        wica_id;          /* out param */
 	mach_port_name_t wica_port;        /* out param */
@@ -130,6 +140,9 @@ kern_work_interval_join(thread_t thread, mach_port_name_t port_name);
 
 extern kern_return_t
 kern_work_interval_notify(thread_t thread, struct kern_work_interval_args* kwi_args);
+extern kern_return_t
+kern_work_interval_instance_ctl(thread_t thread, uint32_t operation,
+    struct kern_work_interval_instance_args *kwii_args);
 extern kern_return_t
 kern_work_interval_set_name(mach_port_name_t port_name, char *name, size_t len);
 extern kern_return_t
