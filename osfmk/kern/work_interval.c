@@ -1127,6 +1127,30 @@ kern_work_interval_instance_ctl(thread_t thread, uint32_t operation,
 /* Start at 1, 0 is not a valid work interval ID */
 static _Atomic uint64_t unique_work_interval_id = 1;
 
+#if CONFIG_THREAD_GROUPS
+static bool
+work_interval_composites(uint32_t create_flags)
+{
+	const uint32_t type = create_flags & WORK_INTERVAL_TYPE_MASK;
+	return type == WORK_INTERVAL_TYPE_CA_RENDER_SERVER || type == WORK_INTERVAL_TYPE_FRAME_COMPOSITOR;
+}
+
+/*
+ * The flags of a group made for an interval that no workload configuration describes: critical with strict timers for the
+ * compositor's intervals, otherwise those two flags of the creator's home group.
+ */
+static uint32_t
+work_interval_group_flags(uint32_t create_flags, thread_t creator)
+{
+	if (work_interval_composites(create_flags)) {
+		return THREAD_GROUP_FLAGS_CRITICAL | THREAD_GROUP_FLAGS_STRICT_TIMERS;
+	}
+	struct thread_group *home = thread_group_get_home_group(creator);
+	return home ? thread_group_get_flags(home) & (THREAD_GROUP_FLAGS_CRITICAL | THREAD_GROUP_FLAGS_STRICT_TIMERS) :
+	       THREAD_GROUP_FLAGS_DEFAULT;
+}
+#endif /* CONFIG_THREAD_GROUPS */
+
 kern_return_t
 kern_work_interval_create(thread_t thread,
     struct kern_work_interval_create_args *create_params)
@@ -1221,6 +1245,10 @@ kern_work_interval_create(thread_t thread,
 
 	__kdebug_only uint64_t tg_id = 0;
 #if CONFIG_THREAD_GROUPS
+	/* Creating these types takes PRIV_WORK_INTERVAL (work_interval_ctl), so the creator is the compositor itself. */
+	if (work_interval_composites(create_flags)) {
+		thread_group_mark_ui_critical(thread_group_get_home_group(thread));
+	}
 	struct thread_group *tg;
 	if ((create_flags &
 	    (WORK_INTERVAL_FLAG_GROUP | WORK_INTERVAL_FLAG_HAS_WORKLOAD_ID)) ==
@@ -1235,7 +1263,7 @@ kern_work_interval_create(thread_t thread,
 		snprintf(name, sizeof(name), "WI%lld (pid %d)", work_interval_id,
 		    work_interval->wi_creator_pid);
 
-		tg = thread_group_create_and_retain(THREAD_GROUP_FLAGS_DEFAULT);
+		tg = thread_group_create_and_retain(work_interval_group_flags(create_flags, thread));
 
 		thread_group_set_name(tg, name);
 
@@ -1458,7 +1486,7 @@ kern_work_interval_set_workload_id(mach_port_name_t port_name,
 		 */
 #if CONFIG_THREAD_GROUPS
 		if (!wc_avail) {
-			tg_flags = THREAD_GROUP_FLAGS_DEFAULT;
+			tg_flags = work_interval_group_flags(work_interval->wi_create_flags, current_thread());
 		} else {
 			struct thread_group *home_group =
 			    thread_group_get_home_group(current_thread());
