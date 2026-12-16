@@ -157,6 +157,10 @@ struct kd_record {
 
 extern bool kdbg_continuous_time;
 extern int kdbg_debug;
+#if defined(__arm64__)
+extern uint8_t *kdbg_typefilter;
+extern const uint32_t * const kdbg_trace_emit_ptr;
+#endif
 
 uint32_t kdbg_cpu_count(void);
 
