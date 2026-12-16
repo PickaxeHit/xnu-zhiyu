@@ -21,6 +21,24 @@ extern bool sm8750_cpuidle_on;
 void sm8750_cpuidle_enter(cpu_data_t *cdp);
 /* arm_init_idle_cpu: a CPU back through the reset vector after a power-down CPU_SUSPEND (sm8750-cpuidle-pd=1). */
 void sm8750_cpuidle_reset_resume(cpu_data_t *cdp);
+
+/* sleh_irq: when each CPU last entered and left an interrupt (counter ticks), for sm8750_stuck_dump on another CPU. */
+struct sm8750_irq_crumb {
+	volatile uint64_t in, out;
+} __attribute__((aligned(128)));
+extern struct sm8750_irq_crumb sm8750_irq_crumbs[MAX_CPUS];
+
+static inline void
+sm8750_irq_crumb_in(unsigned int cpu)
+{
+	sm8750_irq_crumbs[cpu].in = __builtin_arm_rsr64("CNTVCT_EL0");
+}
+
+static inline void
+sm8750_irq_crumb_out(unsigned int cpu)
+{
+	sm8750_irq_crumbs[cpu].out = __builtin_arm_rsr64("CNTVCT_EL0");
+}
 #endif /* MACH_KERNEL_PRIVATE */
 
 __BEGIN_DECLS
@@ -103,6 +121,11 @@ void erhai_panic_record_write(unsigned long caller, const char *fmt, va_list *ar
 size_t erhai_panic_record_format(char *buf, size_t len);
 size_t erhai_panic_area_format(char *buf, size_t len);
 const char *erhai_panic_console(uint32_t *len);
+/*
+ * A CPU that stopped answering (sm8750-sleep's park, the boot guard's check): for each CPU in MASK, what memory says without its
+ * help, as "sm8750-stuck:" lines. POKE: each gets a nop IPI first and its interrupts are counted across 20 ms. Thread context.
+ */
+void sm8750_stuck_dump(const char *who, uint32_t mask, bool poke);
 __END_DECLS
 
 #define SM8750_WAKE_NONE         0

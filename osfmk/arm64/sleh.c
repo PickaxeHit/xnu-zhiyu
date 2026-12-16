@@ -30,6 +30,7 @@
 #include <arm/caches_internal.h>
 #include <arm/cpu_data.h>
 #include <arm/cpu_data_internal.h>
+#include <arm64/sm8750_pm.h>
 #include <arm/misc_protos.h>
 #include <arm/thread.h>
 #include <arm/rtclock.h>
@@ -3236,6 +3237,7 @@ sleh_irq(arm_saved_state_t *state)
 #endif
 
 
+	sm8750_irq_crumb_in(cdp->cpu_number);
 	sleh_interrupt_handler_prologue(state, DBG_INTR_TYPE_OTHER);
 	boot_progress_irq(get_saved_state_pc(state), get_saved_state_cpsr(state), get_saved_state_sp(state));
 
@@ -3248,6 +3250,7 @@ sleh_irq(arm_saved_state_t *state)
 	    cdp->interrupt_nub,
 	    cdp->interrupt_source);
 #endif
+	sm8750_irq_crumb_out(cdp->cpu_number);
 
 	entropy_collect();
 
