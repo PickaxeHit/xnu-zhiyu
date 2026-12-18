@@ -1974,3 +1974,21 @@ launch_constraint_data_get_launch_type(launch_constraint_data_t lcd)
 {
 	return lcd->launch_type;
 }
+
+bool
+launch_constraint_data_get_is_exec(launch_constraint_data_t lcd)
+{
+	return lcd->is_exec;
+}
+
+bool
+launch_constraint_data_get_caller_is_platform_binary(launch_constraint_data_t lcd)
+{
+	return lcd->caller_is_platform_binary;
+}
+
+bool
+launch_constraint_data_get_caller_is_xpc_launcher(launch_constraint_data_t lcd)
+{
+	return lcd->caller_is_xpc_launcher;
+}

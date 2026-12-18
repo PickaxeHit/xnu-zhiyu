@@ -2993,6 +2993,14 @@ exec_activate_image(struct image_params *imgp)
 		p = current_proc();
 	}
 
+	/* The calling image: the parent for spawn, the image being replaced for exec. */
+	proc_t caller = current_proc();
+	imgp->ip_caller_is_platform_binary = csproc_get_platform_binary(caller) != 0;
+	const char *caller_id = imgp->ip_caller_is_platform_binary ? csproc_get_identity(caller) : NULL;
+	imgp->ip_caller_is_xpc_launcher = caller_id != NULL &&
+	    (strcmp(caller_id, "com.apple.xpc.proxy") == 0 ||
+	    (proc_getpid(caller) == 1 && strcmp(caller_id, "com.apple.xpc.launchd") == 0));
+
 	error = execargs_alloc(imgp);
 	if (error) {
 		goto bad_notrans;

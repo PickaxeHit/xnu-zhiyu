@@ -133,6 +133,8 @@ struct image_params {
 	uint64_t ip_dyld_fsobjid;
 	uint64_t ip_inherited_jop_pid;
 	unsigned int    ip_flags2;              /* extended image flags */
+	uint8_t         ip_caller_is_platform_binary;   /* the process that called spawn or exec */
+	uint8_t         ip_caller_is_xpc_launcher;
 };
 
 /*

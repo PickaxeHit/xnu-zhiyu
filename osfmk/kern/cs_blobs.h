@@ -311,6 +311,9 @@ __enum_decl(cs_launch_type_t, uint8_t, {
 
 struct launch_constraint_data {
 	cs_launch_type_t launch_type;
+	uint8_t is_exec;
+	uint8_t caller_is_platform_binary;
+	uint8_t caller_is_xpc_launcher;
 };
 typedef struct launch_constraint_data* launch_constraint_data_t;
 

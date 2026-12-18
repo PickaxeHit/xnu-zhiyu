@@ -951,8 +951,12 @@ mac_proc_check_launch_constraints(proc_t curp, struct image_params *imgp, os_rea
 		size_t spawnattrlen = 0;
 		void *spawnattr = exec_spawnattr_getmacpolicyinfo(&imgp->ip_px_smpx, mpc->mpc_name, &spawnattrlen);
 		struct _posix_spawnattr *psa = (struct _posix_spawnattr *) imgp->ip_px_sa;
-		struct launch_constraint_data lcd;
-		lcd.launch_type = CS_LAUNCH_TYPE_NONE;
+		struct launch_constraint_data lcd = {
+			.launch_type = CS_LAUNCH_TYPE_NONE,
+			.is_exec = (imgp->ip_flags & IMGPF_EXEC) != 0,
+			.caller_is_platform_binary = imgp->ip_caller_is_platform_binary,
+			.caller_is_xpc_launcher = imgp->ip_caller_is_xpc_launcher,
+		};
 
 		/* Check to see if psa_launch_type was initalized */
 		if (psa != (struct _posix_spawnattr*)NULL) {
