@@ -3405,7 +3405,7 @@ SYSCTL_UINT(_vm, OID_AUTO, upl_pages_tainted, CTLFLAG_RD | CTLFLAG_LOCKED, &vm_p
 extern uint32_t vm_page_iopl_tainted;
 SYSCTL_UINT(_vm, OID_AUTO, iopl_pages_tainted, CTLFLAG_RD | CTLFLAG_LOCKED, &vm_page_iopl_tainted, 0, "");
 
-#if __arm64__ && (DEVELOPMENT || DEBUG)
+#if __arm64__ && DEBUG
 extern int vm_footprint_suspend_allowed;
 SYSCTL_INT(_vm, OID_AUTO, footprint_suspend_allowed, CTLFLAG_RW | CTLFLAG_LOCKED, &vm_footprint_suspend_allowed, 0, "");
 
@@ -3442,7 +3442,7 @@ sysctl_vm_footprint_suspend SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_vm, OID_AUTO, footprint_suspend,
     CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_ANYBODY | CTLFLAG_LOCKED | CTLFLAG_MASKED,
     0, 0, &sysctl_vm_footprint_suspend, "I", "");
-#endif /* __arm64__ && (DEVELOPMENT || DEBUG) */
+#endif /* __arm64__ && DEBUG */
 
 extern uint64_t vm_map_corpse_footprint_count;
 extern uint64_t vm_map_corpse_footprint_size_avg;
