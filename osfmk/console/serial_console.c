@@ -537,6 +537,7 @@ static uint32_t console_pstore_early_len;
 static bool console_pstore_wanted = true;
 static bool console_pstore_busy;
 static uint64_t console_pstore_total;         /* bytes appended since boot: console_pstore_mark */
+static volatile uint32_t *console_pstore_reader;        /* the wake-up word of a thread that follows the ring */
 #if __arm64__
 static volatile const uint32_t *panel_reset_regs;
 #endif
@@ -592,6 +593,21 @@ console_pstore_put(const char *str, int size)
 	console_pstore_append(str, (uint32_t)size);
 	os_atomic_store(&console_pstore_busy, false, release);
 	ml_set_interrupts_enabled(irq);
+
+	/* As logwakeup(): only where the scheduler's locks may be taken. The reader's own timer covers the rest. */
+	volatile uint32_t *reader = os_atomic_load(&console_pstore_reader, acquire);
+	if (reader != NULL && oslog_is_safe()) {
+		os_atomic_inc(reader, release);
+		thread_wakeup((event_t)(uintptr_t)reader);
+	}
+}
+
+/* Every write to the ring moves *WORD and wakes the threads that wait on it, until another word or NULL replaces it. */
+void console_pstore_follow(volatile uint32_t *word);
+void
+console_pstore_follow(volatile uint32_t *word)
+{
+	os_atomic_store(&console_pstore_reader, word, release);
 }
 
 /* Rotate a partially filled ring back to append order if a previous
