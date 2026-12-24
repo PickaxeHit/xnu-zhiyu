@@ -117,17 +117,29 @@ sm8750_pm_llcc_island_ok(uint32_t reserved_ways, uint32_t bonus_ways)
 #define SM8750_PON_KPDPWR        0x80    /* PMK8550 PON INT_RT_STS: the power key */
 #define SM8750_PON_RESIN         0x40    /* volume-down */
 #define SM8750_TLMM_RAW_STATUS   0x10    /* INTR_CFG: edges latched into INTR_STATUS */
+#define SM8750_TYPEC_ATTACHED    0x01    /* the charger PMIC's TYPE_C_MISC_STATUS */
+#define SM8750_TYPEC_VBUS        0x20
+#define SM8750_TYPEC_SOURCE      0x40    /* the port's role: it supplies the partner */
 
 /* What each source read before the suspend. */
 struct sm8750_pm_wake {
 	uint32_t src;                   /* the sources armed */
-	bool     pon_known, power_down, volume_down, usb_attached;
+	bool     pon_known, power_down, volume_down;
+	bool     power_in, power_out;   /* the USB-C port takes or gives power */
 	uint32_t open_samples;
 };
 
 /* Arm the wanted sources from their first readings (an *_ok false: that source did not read). The cover wakes by opening only
  * (armed when it reads closed: the hall line low); the keyboard's status line only with the cover open and its owner latching
- * rising edges (raw status), after clearing the previous epoch's latch; USB on any attach change. */
+ * rising edges (raw status), after clearing the previous epoch's latch; USB when power starts to come in, to be charged with, or
+ * stops going out, to be turned off. */
+static inline void
+sm8750_pm_wake_usb(struct sm8750_pm_wake *b, uint8_t typec_misc)
+{
+	b->power_in = (typec_misc & (SM8750_TYPEC_VBUS | SM8750_TYPEC_SOURCE)) == SM8750_TYPEC_VBUS;
+	b->power_out = (typec_misc & SM8750_TYPEC_SOURCE) != 0 && (typec_misc & SM8750_TYPEC_ATTACHED) != 0;
+}
+
 static inline void
 sm8750_pm_wake_arm(struct sm8750_pm_wake *b, uint32_t wanted, bool pon_present, bool pon_ok, uint8_t pon, bool hall_ok, uint32_t hall_io,
     bool kbd_ok, uint32_t kbd_cfg, bool usb_ok, uint8_t typec_misc)
@@ -137,7 +149,7 @@ sm8750_pm_wake_arm(struct sm8750_pm_wake *b, uint32_t wanted, bool pon_present, 
 	b->pon_known = pon_ok;
 	b->power_down = pon_ok && (pon & SM8750_PON_KPDPWR) != 0;
 	b->volume_down = pon_ok && (pon & SM8750_PON_RESIN) != 0;
-	b->usb_attached = usb_ok && (typec_misc & 1) != 0;
+	sm8750_pm_wake_usb(b, usb_ok ? typec_misc : 0);
 	if (!pon_present) {
 		b->src &= ~(uint32_t)(SM8750_SRC_POWER | SM8750_SRC_VOLUME_DOWN);
 	}
@@ -192,8 +204,12 @@ sm8750_pm_wake_check(struct sm8750_pm_wake *b, bool pon_ok, uint8_t pon, uint32_
 	if ((b->src & SM8750_SRC_KEYBOARD) && (kbd_status & 1)) {
 		return SM8750_PM_WAKE_KEYBOARD;
 	}
-	if ((b->src & SM8750_SRC_USB) && usb_ok && ((typec_misc & 1) != 0) != b->usb_attached) {
-		return SM8750_PM_WAKE_USB;
+	if ((b->src & SM8750_SRC_USB) && usb_ok) {
+		const bool in = b->power_in, out = b->power_out;
+		sm8750_pm_wake_usb(b, typec_misc);
+		if ((b->power_in && !in) || (out && !b->power_out)) {
+			return SM8750_PM_WAKE_USB;
+		}
 	}
 	return 0;
 }

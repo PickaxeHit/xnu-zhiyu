@@ -132,7 +132,7 @@ __END_DECLS
 #define SM8750_WAKE_ABORTED      1   /* a CPU did not park within 1 s: nothing was suspended */
 #define SM8750_WAKE_POWER_KEY    2
 #define SM8750_WAKE_LID          3   /* the cover opened (hall gpio80 high) */
-#define SM8750_WAKE_USB          4   /* a USB-C attach or detach */
+#define SM8750_WAKE_USB          4   /* power came in at the USB-C port, or stopped going out */
 #define SM8750_WAKE_VOLUME_DOWN  5
 #define SM8750_WAKE_TIMER        6   /* sm8750-sleep-max */
 #define SM8750_WAKE_IRQ          7   /* an interrupt other than the poll timer was pending */

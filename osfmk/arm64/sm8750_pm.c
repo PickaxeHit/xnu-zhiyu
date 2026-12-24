@@ -1511,7 +1511,7 @@ STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, sm8750_cpuidle_init);
  *   3. loops on the boot CPU in the same state (the last CPU of all: the deepest domain state allowed), its virtual timer the
  *      poll clock (sm8750-sleep-poll ms), and reads the wake sources between polls (no driver code runs): the power key and
  *      volume-down (PMK8550 PON INT_RT_STS through the SPMI observer channel), the cover opening (TLMM gpio80 level), the
- *      keyboard's status line (TLMM gpio95, latched by its owner), a USB-C attach change (the charger PMIC's Type-C block),
+ *      keyboard's status line (TLMM gpio95, latched by its owner), the USB-C port's power (the charger PMIC's Type-C block),
  *      sm8750-sleep-max seconds, or a peripheral interrupt;
  *   4. on wake: the power key's release, mach_absolute_time() moved back by the time asleep (it does not count sleep, as on a
  *      Mac; the calendar is advanced by clock_wakeup_calendar through sm8750_s2idle_take_wake_utc), the others released and
@@ -2681,7 +2681,8 @@ sm8750_s2idle_loop(struct sm8750_pm_wake *b, cpu_data_t *cdp, struct sm8750_idle
 	/* machine_routines.c: Gunyah WDT bark 30 s / bite 32 s -> 10 s idle feed cadence. */
 	uint64_t wdt_abs = 0;
 	nanoseconds_to_absolutetime(10u * NSEC_PER_SEC, &wdt_abs);
-	const bool need_fast_poll = (b->src & (SM8750_SRC_KEYBOARD | SM8750_SRC_USB | SM8750_SRC_VOLUME_DOWN)) != 0u ||
+	/* The USB-C port's power is looked at when the loop runs anyway, for the watchdog: a charger may take 10 s to be seen. */
+	const bool need_fast_poll = (b->src & (SM8750_SRC_KEYBOARD | SM8750_SRC_VOLUME_DOWN)) != 0u ||
 	    ((b->src & SM8750_SRC_POWER) != 0u && !sm8750_pdc_pon_armed) ||
 	    ((b->src & SM8750_SRC_LID) != 0u && !sm8750_pdc_hall_armed);
 	uint32_t rpmh0[3] = { 0u, 0u, 0u };
