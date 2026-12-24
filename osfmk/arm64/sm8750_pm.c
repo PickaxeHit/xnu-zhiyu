@@ -1563,6 +1563,8 @@ sm8750_sleep_visible_level(void)
 static uint32_t sm8750_sleep_poll_ms = 100;        /* sm8750-sleep-poll */
 static uint32_t sm8750_sleep_wake = SM8750_SRC_POWER; /* sm8750-sleep-wake */
 static uint32_t sm8750_sleep_max_s;                /* sm8750-sleep-max: wake after S s (0 never) */
+static uint32_t sm8750_sleep_alarm_utc;            /* the scheduled wake, a second of wall time (0 none) */
+static uint32_t sm8750_sleep_timer_s;              /* this suspend: the earlier of the two, from its start (0 never) */
 static uint32_t sm8750_sleep_wdt = 1;              /* sm8750-sleep-wdt */
 static uint32_t sm8750_sleep_test_s, sm8750_sleep_test_count = 1;
 static uint32_t sm8750_gpio_hall = SM8750_GPIO_HALL, sm8750_gpio_kbd_status = SM8750_GPIO_KBD_STATUS;
@@ -1647,6 +1649,12 @@ sm8750_s2idle_reason_name(int reason)
 		return "unknown";
 	}
 	return sm8750_wake_names[reason];
+}
+
+void
+sm8750_sleep_alarm(uint32_t utc)
+{
+	os_atomic_store(&sm8750_sleep_alarm_utc, utc, relaxed);
 }
 
 bool
@@ -2010,12 +2018,12 @@ sm8750_pdc_arm_s2idle(const struct sm8750_pm_wake *b)
 		 * instead, gunyah_wdt_suspend; here it stays the backstop of a suspend that never comes back).
 		 */
 		sm8750_rtc_final_s = 0u;
-		if ((sm8750_sleep_max_s != 0u || sm8750_wdt_on) && sm8750_rtc_alarm_chnl != NULL && sm8750_rtc_read_apid >= 0) {
+		if ((sm8750_sleep_timer_s != 0u || sm8750_wdt_on) && sm8750_rtc_alarm_chnl != NULL && sm8750_rtc_read_apid >= 0) {
 			uint32_t now_s = 0u;
 			if (sm8750_rtc_read_raw(&now_s) &&
 			    sm8750_qpnpint_config_edge_rising(sm8750_rtc_alarm_apid, sm8750_rtc_alarm_chnl,
 			    SM8750_RTC_ALARM_IRQ_BIT) == 0) {
-				sm8750_rtc_final_s = sm8750_sleep_max_s != 0u ? now_s + sm8750_sleep_max_s : 0u;
+				sm8750_rtc_final_s = sm8750_sleep_timer_s != 0u ? now_s + sm8750_sleep_timer_s : 0u;
 				sm8750_pdc_rtc_armed = sm8750_rtc_alarm_next(now_s);
 			}
 		}
@@ -2671,7 +2679,7 @@ sm8750_s2idle_loop(struct sm8750_pm_wake *b, cpu_data_t *cdp, struct sm8750_idle
 	/* drivers/base/power/main.c / machine_routines.c: GH_WDT_SET_TIME(30000, 32000) -> 10 s feed margin (matches sm8750_wdt_tick). */
 	const uint64_t poll = frq / 1000 * sm8750_sleep_poll_ms;
 	const uint64_t wdt_ticks = 10u * frq;
-	const uint64_t limit = (uint64_t)sm8750_sleep_max_s * frq;
+	const uint64_t limit = (uint64_t)sm8750_sleep_timer_s * frq;
 	uint64_t poll_abs = 0;
 	nanoseconds_to_absolutetime((uint64_t)sm8750_sleep_poll_ms * NSEC_PER_MSEC, &poll_abs);
 	/* machine_routines.c: Gunyah WDT bark 30 s / bite 32 s -> 10 s idle feed cadence. */
@@ -2995,13 +3003,18 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
 		sm8750_s2idle_lid_opened();
 	}
 	sm8750_wdt_arm();
+	clock_sec_t now_utc;
+	clock_usec_t now_us;
+	clock_get_calendar_microtime(&now_utc, &now_us);
+	sm8750_sleep_timer_s = sm8750_pm_timer(sm8750_sleep_max_s, os_atomic_load(&sm8750_sleep_alarm_utc, relaxed), now_utc);
 	printf("sm8750-sleep: suspend %u: CPUs down to %s, wake on%s%s%s%s%s%s, poll %u ms, watchdog %s\n", n,
 	    sm8750_idle_e[level].name, base.src & SM8750_SRC_POWER ? " power-key" : "", base.src & SM8750_SRC_LID ? " cover-open" : "",
 	    base.src & SM8750_SRC_KEYBOARD ? " keyboard" : "", base.src & SM8750_SRC_USB ? " usb" : "",
-	    base.src & SM8750_SRC_VOLUME_DOWN ? " volume-down" : "", sm8750_sleep_max_s ? " timer" : "", sm8750_sleep_poll_ms,
+	    base.src & SM8750_SRC_VOLUME_DOWN ? " volume-down" : "", sm8750_sleep_timer_s ? " timer" : "", sm8750_sleep_poll_ms,
 	    sm8750_wdt_on ? "armed (32 s bite)" : "off");
-	if (sm8750_sleep_max_s) {
-		printf("sm8750-sleep: automatic wake after %u s (sm8750-sleep-max)\n", sm8750_sleep_max_s);
+	if (sm8750_sleep_timer_s) {
+		printf("sm8750-sleep: automatic wake after %u s (%s)\n", sm8750_sleep_timer_s,
+		    sm8750_sleep_timer_s == sm8750_sleep_max_s ? "sm8750-sleep-max" : "scheduled");
 	}
 	sm8750_soccp_gate_entry(n);
 	sm8750_rpmh_log("entry", n);
@@ -3406,6 +3419,11 @@ size_t
 sm8750_sleep_format(char *buf, size_t len)
 {
 	return (size_t)snprintf(buf, len, "not built\n");
+}
+
+void
+sm8750_sleep_alarm(uint32_t utc __unused)
+{
 }
 
 bool

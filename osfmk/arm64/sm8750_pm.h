@@ -57,6 +57,8 @@ void sm8750_cpuidle_latency_release(int handle);
 /* k27 0062: sm8750-sleep=1. machdep.sm8750_sleep (string). */
 size_t sm8750_sleep_format(char *buf, size_t len);
 bool sm8750_sleep_enabled(void);
+/* A sleep ends at this second of wall time at the latest (0 none), for whoever serves the root domain's wake-by-date setting. */
+void sm8750_sleep_alarm(uint32_t utc);
 /* IOCPUSleepKernel's suspend-to-idle; QUIESCE/ACTIVE are the kQueueQuiesce/kQueueActive platform actions. A SM8750_WAKE_*. */
 int sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void));
 const char *sm8750_s2idle_reason_name(int reason);

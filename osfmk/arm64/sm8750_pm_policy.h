@@ -235,6 +235,15 @@ sm8750_pm_typec_address(uint16_t charger, uint8_t subtype)
 	return (uint16_t)(charger + (subtype >= 0xba && subtype <= 0xc4 ? 0x300 : 0) + 0x600);
 }
 
+/* Seconds until a suspend that begins now ends by itself, 0 never: after MAX_S (0 never), or at the wall-clock second ALARM (0 none;
+ * a past one has rung). */
+static inline uint32_t
+sm8750_pm_timer(uint32_t max_s, uint32_t alarm, uint64_t now)
+{
+	const uint32_t left = alarm > now ? (uint32_t)(alarm - now) : 0;
+	return left != 0 && (max_s == 0 || left < max_s) ? left : max_s;
+}
+
 /* The wall time at wake: the calendar (which did not count the suspend) plus the time suspended. */
 static inline void
 sm8750_pm_add_slept(unsigned long secs, unsigned int usecs, uint64_t slept_ns, unsigned long *out_secs, unsigned int *out_usecs)
