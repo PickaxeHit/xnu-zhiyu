@@ -126,11 +126,12 @@ struct sm8750_pm_wake {
 	uint32_t src;                   /* the sources armed */
 	bool     pon_known, power_down, volume_down;
 	bool     power_in, power_out;   /* the USB-C port takes or gives power */
+	bool     closed;                /* the cover, at the last reading */
 	uint32_t open_samples;
 };
 
-/* Arm the wanted sources from their first readings (an *_ok false: that source did not read). The cover wakes by opening only
- * (armed when it reads closed: the hall line low); the keyboard's status line only with the cover open and its owner latching
+/* Arm the wanted sources from their first readings (an *_ok false: that source did not read). The cover (the
+ * hall line low: closed) wakes by opening, also when it closed after the suspend began; the keyboard's status line only with the cover open and its owner latching
  * rising edges (raw status), after clearing the previous epoch's latch; USB when power starts to come in, to be charged with, or
  * stops going out, to be turned off. */
 static inline void
@@ -153,16 +154,25 @@ sm8750_pm_wake_arm(struct sm8750_pm_wake *b, uint32_t wanted, bool pon_present, 
 	if (!pon_present) {
 		b->src &= ~(uint32_t)(SM8750_SRC_POWER | SM8750_SRC_VOLUME_DOWN);
 	}
-	bool closed = hall_ok && (hall_io & 1) == 0;
-	if (!closed) {
+	b->closed = hall_ok && (hall_io & 1) == 0;
+	if (!hall_ok) {
 		b->src &= ~(uint32_t)SM8750_SRC_LID;
 	}
-	if (!hall_ok || closed || !kbd_ok || (kbd_cfg & SM8750_TLMM_RAW_STATUS) == 0) {
+	if (!hall_ok || b->closed || !kbd_ok || (kbd_cfg & SM8750_TLMM_RAW_STATUS) == 0) {
 		b->src &= ~(uint32_t)SM8750_SRC_KEYBOARD;
 	}
 	if (!usb_ok) {
 		b->src &= ~(uint32_t)SM8750_SRC_USB;
 	}
+}
+
+/* A settled reading of the hall line: did the cover open? */
+static inline bool
+sm8750_pm_wake_cover(struct sm8750_pm_wake *b, uint32_t hall_io)
+{
+	const bool was_closed = b->closed;
+	b->closed = (hall_io & 1) == 0;
+	return was_closed && !b->closed;
 }
 
 #define SM8750_PM_WAKE_POWER_KEY    2
@@ -193,12 +203,9 @@ sm8750_pm_wake_check(struct sm8750_pm_wake *b, bool pon_ok, uint8_t pon, uint32_
 		}
 	}
 	if (b->src & SM8750_SRC_LID) {
-		if (hall_io & 1) {
-			if (++b->open_samples >= 2) {
-				return SM8750_PM_WAKE_LID;
-			}
-		} else {
-			b->open_samples = 0;
+		b->open_samples = (hall_io & 1) == 0 ? 0 : b->open_samples + 1;
+		if (b->open_samples != 1 && sm8750_pm_wake_cover(b, hall_io)) {
+			return SM8750_PM_WAKE_LID;
 		}
 	}
 	if ((b->src & SM8750_SRC_KEYBOARD) && (kbd_status & 1)) {

@@ -1582,7 +1582,6 @@ static uint32_t sm8750_pdc_version;
 static bool sm8750_pdc_ok;
 static bool sm8750_pdc_hall_attached, sm8750_pdc_spmi_attached;
 static bool sm8750_pdc_hall_armed, sm8750_pdc_pon_armed, sm8750_pdc_rtc_armed;
-static bool sm8750_pdc_hall_rising;
 static uint32_t sm8750_pdc_hall_irqs, sm8750_pdc_pon_irqs, sm8750_pdc_rtc_irqs, sm8750_pdc_foreign_spmi;
 
 static void
@@ -1985,15 +1984,14 @@ sm8750_pdc_arm_s2idle(const struct sm8750_pm_wake *b)
 		return;
 	}
 	if ((b->src & SM8750_SRC_LID) != 0u && sm8750_pdc_hall_attached && erhai_hall != NULL) {
-		sm8750_pdc_hall_rising = true; /* sm8750_pm_wake_arm keeps SM8750_SRC_LID only when closed (0). */
 		uint32_t cfg = erhai_hall[SM8750_TLMM_INTR_CFG_OFF >> 2];
-		erhai_hall[SM8750_TLMM_INTR_CFG_OFF >> 2] = sm8750_tlmm_intr_cfg_arm(cfg, sm8750_pdc_hall_rising);
+		erhai_hall[SM8750_TLMM_INTR_CFG_OFF >> 2] = sm8750_tlmm_intr_cfg_arm(cfg, true);
 		erhai_hall[SM8750_TLMM_INTR_STS_OFF >> 2] = 1u;
 		__builtin_arm_dsb(DSB_SY);
 		uint32_t pin = sm8750_tlmm_gpio_to_pdc_pin(sm8750_gpio_hall);
 		uint32_t pcfg = sm8750_pdc_rd32(SM8750_PDC_IRQ_CFG_BASE + 4u * pin);
 		sm8750_pdc_wr32(SM8750_PDC_IRQ_CFG_BASE + 4u * pin,
-		    sm8750_pdc_irq_cfg_arm(pcfg, SM8750_PDC_EDGE_RISING, true));
+		    sm8750_pdc_irq_cfg_arm(pcfg, SM8750_PDC_EDGE_DUAL, true));
 		sm8750_pdc_set_spi_level(SM8750_PDC_HALL_INTID, false);
 		if (armcpu_spi_set_enabled(SM8750_PDC_HALL_INTID, true) == KERN_SUCCESS) {
 			sm8750_pdc_hall_armed = true;
@@ -2114,7 +2112,7 @@ sm8750_wake_poll(struct sm8750_pm_wake *b)
 	bool pon_ok = poll_pon && sm8750_spmi_read(sm8750_pon_apid, SM8750_PON_RT_STS, &pon, 1) == 0;
 	bool usb_ok = (b->src & SM8750_SRC_USB) && sm8750_spmi_read(sm8750_typec_apid, 0x0b, &misc, 1) == 0;
 	return sm8750_pm_wake_check(b, pon_ok, pon,
-	    ((b->src & SM8750_SRC_LID) && !sm8750_pdc_hall_armed) ? erhai_hall[1] : 0u,
+	    ((b->src & SM8750_SRC_LID) && !sm8750_pdc_hall_armed) ? erhai_hall[1] : !b->closed,
 	    (b->src & SM8750_SRC_KEYBOARD) ? sm8750_kbd_status[3] : 0, usb_ok, misc);
 }
 
@@ -2526,8 +2524,9 @@ sm8750_handle_ipcc_irq(void)
 	__builtin_arm_isb(ISB_SY);
 }
 
+/* Either edge, or none: the PDC may report one as it is armed (Linux qcom-pdc.c). The line decides. */
 static int
-sm8750_handle_hall_irq(void)
+sm8750_handle_hall_irq(struct sm8750_pm_wake *b)
 {
 	sm8750_pdc_hall_irqs++;
 	if (erhai_hall != NULL) {
@@ -2538,14 +2537,11 @@ sm8750_handle_hall_irq(void)
 	if (sm8750_pdc_ok && pin != 0u) {
 		uint32_t pcfg = sm8750_pdc_rd32(SM8750_PDC_IRQ_CFG_BASE + 4u * pin);
 		sm8750_pdc_wr32(SM8750_PDC_IRQ_CFG_BASE + 4u * pin,
-		    sm8750_pdc_irq_cfg_arm(pcfg, SM8750_PDC_EDGE_RISING, true));
+		    sm8750_pdc_irq_cfg_arm(pcfg, SM8750_PDC_EDGE_DUAL, true));
 	}
 	/* Hall switch contact bounce filter (drivers/input/keyboard/gpio_keys.c: 5 ms debounce). */
 	delay(ERHAI_HALL_DEBOUNCE_US);
-	if (erhai_hall != NULL && (erhai_hall[1] & 1u) != 0u) {
-		return SM8750_WAKE_LID;
-	}
-	return 0;
+	return erhai_hall != NULL && sm8750_pm_wake_cover(b, erhai_hall[1]) ? SM8750_WAKE_LID : 0;
 }
 
 static int
@@ -2736,7 +2732,7 @@ sm8750_s2idle_loop(struct sm8750_pm_wake *b, cpu_data_t *cdp, struct sm8750_idle
 		} else if (sm8750_intid_ipi(id)) {
 			sm8750_sleep_last_ipis++;
 		} else if (id == SM8750_PDC_HALL_INTID && sm8750_pdc_hall_armed) {
-			int wr = sm8750_handle_hall_irq();
+			int wr = sm8750_handle_hall_irq(b);
 			if (wr != 0) {
 				reason = wr;
 				break;
@@ -2995,7 +2991,7 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
 	sm8750_wake_baseline(&base);
 	/* An open raw Hall baseline can precede the debounced notification.
 	 * After a closed baseline, the normal lid wake detector stays armed. */
-	if (erhai_hall != NULL && !(base.src & SM8750_SRC_LID)) {
+	if (erhai_hall != NULL && !base.closed) {
 		sm8750_s2idle_lid_opened();
 	}
 	sm8750_wdt_arm();

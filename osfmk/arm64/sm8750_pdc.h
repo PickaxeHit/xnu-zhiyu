@@ -31,6 +31,7 @@
 #define SM8750_PDC_TYPE_MASK         0x7u
 #define SM8750_PDC_LEVEL_HIGH        4u
 #define SM8750_PDC_EDGE_RISING       6u
+#define SM8750_PDC_EDGE_DUAL         7u
 #define SM8750_PDC_IRQ_ENABLE        (1u << 3)     /* pdc_cfg_v3_2.irq_enable */
 #define SM8750_PDC_GPIO_MASK         (1u << 4)     /* pdc_cfg_v3_2.gpio_irq_mask */
 #define SM8750_PDC_GPIO_STS          (1u << 5)     /* pdc_cfg_v3_2.gpio_irq_sts */
