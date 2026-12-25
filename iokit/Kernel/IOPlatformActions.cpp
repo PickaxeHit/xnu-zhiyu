@@ -39,10 +39,10 @@ extern "C" {
 #include <IOKit/IOPlatformActions.h>
 #include "IOKitKernelInternal.h"
 
-/* k27 0068: erhai-halt-trace=1 (osfmk/arm64/machine_routines.c): markers on the halt/restart path, to the console */
-extern "C" uint32_t erhai_halt_trace;
+/* k27 0068: zhiyu-halt-trace=1 (osfmk/arm64/machine_routines.c): markers on the halt/restart path, to the console */
+extern "C" uint32_t zhiyu_halt_trace;
 static inline uint64_t
-erhai_halt_ms(void)
+zhiyu_halt_ms(void)
 {
 	uint64_t ns = 0;
 	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
@@ -170,16 +170,16 @@ IOCPURunPlatformHaltRestartActions(uint32_t message)
 		return kIOReturnNotReady;
 	}
 	cpu_event_debug_log(PLATFORM_HALT_RESTART, 0);
-	if (erhai_halt_trace) {
+	if (zhiyu_halt_trace) {
 		unsigned int actions = 0;
 		iocpu_platform_action_entry_t * entry;
 		queue_iterate(&gActionQueues[kQueueHaltRestart], entry, iocpu_platform_action_entry_t *, link) {
 			actions++;
 		}
-		printf("erhai-halt: halt/restart actions: %u registered, message 0x%x ->\n", actions, message);
+		printf("zhiyu-halt: halt/restart actions: %u registered, message 0x%x ->\n", actions, message);
 		kern_return_t sm8750_ret = iocpu_run_platform_actions(&gActionQueues[kQueueHaltRestart], 0, 0U - 1,
 		    (void *)(uintptr_t) message, NULL, NULL, PLATFORM_ACTION_FLAGS_ALLOW_NESTED_CALLOUTS);
-		printf("erhai-halt: halt/restart actions done (0x%x) at t=%llu ms\n", sm8750_ret, erhai_halt_ms());
+		printf("zhiyu-halt: halt/restart actions done (0x%x) at t=%llu ms\n", sm8750_ret, zhiyu_halt_ms());
 		return sm8750_ret;
 	}
 	return iocpu_run_platform_actions(&gActionQueues[kQueueHaltRestart], 0, 0U - 1,
@@ -286,8 +286,8 @@ IOServicePlatformAction(void * refcon0, void * refcon1, uint32_t priority,
 
 	ret = service->callPlatformFunction(function, false,
 	    (void *)(uintptr_t) priority, param1, param2, param3);
-	if (erhai_halt_trace && function == gIOPlatformHaltRestartActionKey) {
-		printf("erhai-halt: %s <- %s returned 0x%x at t=%llu ms\n", function->getCStringNoCopy(), service_name, ret, erhai_halt_ms());
+	if (zhiyu_halt_trace && function == gIOPlatformHaltRestartActionKey) {
+		printf("zhiyu-halt: %s <- %s returned 0x%x at t=%llu ms\n", function->getCStringNoCopy(), service_name, ret, zhiyu_halt_ms());
 	}
 
 	SOCD_TRACE_XNU_END(PLATFORM_ACTION,

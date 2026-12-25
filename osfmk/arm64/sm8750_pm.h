@@ -47,7 +47,7 @@ size_t sm8750_cpuidle_format(char *buf, size_t len);
 int sm8750_cpuidle_level(void);
 int sm8750_cpuidle_set_level(int level);
 /*
- * An exit-latency hold: while held, no idle state slower than MAX_EXIT_US to leave is entered (ErhaiTouch's DMA reads: 2000,
+ * An exit-latency hold: while held, no idle state slower than MAX_EXIT_US to leave is entered (ZhiyuTouch's DMA reads: 2000,
  * which keeps the CPU subsystem out of ss3 and its 4400 us exit). Returns a handle for the release, -1 when the 8 slots are
  * taken. Thread or interrupt context; cheap. Native kexts link it by name (the KC builder resolves kernel symbols).
  */
@@ -93,9 +93,9 @@ void sm8750_watchdog_release(uint32_t who);
 void sm8750_watchdog_ping(void);
 bool sm8750_watchdog_enabled(void);
 uint32_t sm8750_watchdog_holders(void);
-/* k27 0063: erhai-boot-guard. kern_exec's hook for its milestone (every exec's p_comm); machdep.erhai_boot_guard (string). */
-void erhai_boot_guard_exec(const char *comm);
-size_t erhai_boot_guard_format(char *buf, size_t len);
+/* k27 0063: zhiyu-boot-guard. kern_exec's hook for its milestone (every exec's p_comm); machdep.zhiyu_boot_guard (string). */
+void zhiyu_boot_guard_exec(const char *comm);
+size_t zhiyu_boot_guard_format(char *buf, size_t len);
 /*
  * k27 0069: an explicit restart or power-off has begun (WHO for the log; WAIT: the caller writes a restart reason of its own next):
  * the boot guard never writes the restart reason again. PEHaltRestart's entry (IOPlatformExpert.cpp) and
@@ -104,9 +104,9 @@ size_t erhai_boot_guard_format(char *buf, size_t len);
 void sm8750_restart_begin(const char *who, int wait);
 int sm8750_restart_started(void);
 void sm8750_reboot_begin(int halt, int panic);
-/* k27 0069: erhai-psci-halt, PE_halt_restart through PSCI; machdep.erhai_psci_halt (get 0/1; set 0 done, -1/-2/-3 refused). */
-int erhai_psci_halt_get(void);
-int erhai_psci_halt_set(int on);
+/* k27 0069: zhiyu-psci-halt, PE_halt_restart through PSCI; machdep.zhiyu_psci_halt (get 0/1; set 0 done, -1/-2/-3 refused). */
+int zhiyu_psci_halt_get(void);
+int zhiyu_psci_halt_set(int on);
 /* Serialized SPMI EE0 PMIC SDAM read/write helpers (defined in machine_routines.c). */
 int sm8750_sdam_read8(uint16_t ppid, uint8_t reg, uint8_t *val);
 int sm8750_sdam_write8(uint16_t ppid, uint8_t reg, uint8_t val);
@@ -115,14 +115,14 @@ int sm8750_sdam_update8(uint16_t ppid, uint8_t reg, uint8_t mask, uint8_t val);
 /* The same for a path that resets the tablet next: a bounded wait for the SPMI lock, no mapping; -8 when it gave up. */
 int sm8750_sdam_update8_now(uint16_t ppid, uint8_t reg, uint8_t mask, uint8_t val);
 int sm8750_sdam_write8_now(uint16_t ppid, uint8_t reg, uint8_t val);
-/* How the last session ended (erhai_reset_cause.h): a reset path's cause just before its reset; machdep.sm8750_last_reset. */
-void erhai_reset_cause_set(uint8_t cause);
-size_t erhai_reset_cause_format(char *buf, size_t len);
-/* The panic string kept across the reset (erhai-panic-record): written from the panic flow, read into a line for the sysctl. */
-void erhai_panic_record_write(unsigned long caller, const char *fmt, va_list *args);
-size_t erhai_panic_record_format(char *buf, size_t len);
-size_t erhai_panic_area_format(char *buf, size_t len);
-const char *erhai_panic_console(uint32_t *len);
+/* How the last session ended (zhiyu_reset_cause.h): a reset path's cause just before its reset; machdep.sm8750_last_reset. */
+void zhiyu_reset_cause_set(uint8_t cause);
+size_t zhiyu_reset_cause_format(char *buf, size_t len);
+/* The panic string kept across the reset (zhiyu-panic-record): written from the panic flow, read into a line for the sysctl. */
+void zhiyu_panic_record_write(unsigned long caller, const char *fmt, va_list *args);
+size_t zhiyu_panic_record_format(char *buf, size_t len);
+size_t zhiyu_panic_area_format(char *buf, size_t len);
+const char *zhiyu_panic_console(uint32_t *len);
 /*
  * A CPU that stopped answering (sm8750-sleep's park, the boot guard's check): for each CPU in MASK, what memory says without its
  * help, as "sm8750-stuck:" lines. POKE: each gets a nop IPI first and its interrupts are counted across 20 ms. Thread context.
@@ -138,7 +138,7 @@ __END_DECLS
 #define SM8750_WAKE_VOLUME_DOWN  5
 #define SM8750_WAKE_TIMER        6   /* sm8750-sleep-max */
 #define SM8750_WAKE_IRQ          7   /* an interrupt other than the poll timer was pending */
-#define SM8750_WAKE_KEYBOARD     8   /* the keyboard's status line (gpio95, latched by ErhaiKeyboard) */
+#define SM8750_WAKE_KEYBOARD     8   /* the keyboard's status line (gpio95, latched by ZhiyuKeyboard) */
 #define SM8750_WAKE_CANCELLED    9   /* k27 0064: driver veto or stale lid sleep; nothing was suspended */
 
 #endif /* _ARM64_SM8750_PM_H_ */

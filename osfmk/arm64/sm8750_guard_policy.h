@@ -11,8 +11,8 @@
 #include <stdint.h>
 
 /* The Gunyah watchdog's holders. machine_routines.c owns the watchdog: it is enabled while anyone holds it. */
-#define SM8750_WDT_RESET_AFTER   0x1u    /* k27 0056, erhai-reset-after: the whole boot */
-#define SM8750_WDT_GUARD         0x2u    /* k27 0063, erhai-boot-guard: the whole boot */
+#define SM8750_WDT_RESET_AFTER   0x1u    /* k27 0056, zhiyu-reset-after: the whole boot */
+#define SM8750_WDT_GUARD         0x2u    /* k27 0063, zhiyu-boot-guard: the whole boot */
 #define SM8750_WDT_SLEEP         0x4u    /* k27 0062, sm8750-sleep: from a suspend's entry to 240 s after its wake */
 
 /* After a hold or a release (HOLDERS now, ENABLED the watchdog's state): 1 enable it (also a retry after a failed enable),
@@ -29,8 +29,8 @@ sm8750_wdt_change(uint32_t holders, bool enabled)
 	return 0;
 }
 
-#define SM8750_GUARD_OFF         0   /* no erhai-boot-guard */
-#define SM8750_GUARD_DEFERRED    1   /* erhai-reset-after (k27 0056) owns the watchdog and the restart reason */
+#define SM8750_GUARD_OFF         0   /* no zhiyu-boot-guard */
+#define SM8750_GUARD_DEFERRED    1   /* zhiyu-reset-after (k27 0056) owns the watchdog and the restart reason */
 #define SM8750_GUARD_NOT_NATIVE  2   /* the PSCI conduit is not SMC (a VM): nothing to guard */
 #define SM8750_GUARD_ARMED       3   /* restart reason bootloader, the watchdog pinged, the health decision still due */
 #define SM8750_GUARD_HEALTHY     4   /* restart reason normal again (unless kept), still pinged */
@@ -40,8 +40,8 @@ sm8750_wdt_change(uint32_t holders, bool enabled)
 #define SM8750_GUARD_GO_HEALTHY  1
 #define SM8750_GUARD_GO_FAILED   2
 
-/* The health decision at uptime NOW: due at DEADLINE (erhai-boot-guard's seconds), healthy when the milestone (the exec of
- * erhai-boot-guard-exec, at uptime MILESTONE, 0 not seen) was reached or NEED says none is needed. One unit for all times. */
+/* The health decision at uptime NOW: due at DEADLINE (zhiyu-boot-guard's seconds), healthy when the milestone (the exec of
+ * zhiyu-boot-guard-exec, at uptime MILESTONE, 0 not seen) was reached or NEED says none is needed. One unit for all times. */
 static inline int
 sm8750_guard_decide(int state, uint64_t now, uint64_t deadline, uint64_t milestone, bool need)
 {
@@ -79,7 +79,7 @@ sm8750_guard_cpu_quiet(uint32_t irqs, uint32_t *last, uint8_t *quiet, bool poked
 	return *quiet >= SM8750_GUARD_QUIET_TICKS;
 }
 
-/* erhai-boot-guard-test: "hang-at=N", every CPU stops at N s of uptime (1..86400): *HANG_AT = N and 0; anything else -1. */
+/* zhiyu-boot-guard-test: "hang-at=N", every CPU stops at N s of uptime (1..86400): *HANG_AT = N and 0; anything else -1. */
 static inline int
 sm8750_guard_parse_test(const char *s, uint32_t *hang_at)
 {
@@ -122,7 +122,7 @@ sm8750_guard_comm_is(const char *comm, const char *name)
 	return true;
 }
 
-/* "none" (or an empty value) as erhai-boot-guard-exec: no milestone, the decision is the uptime and a running pinger alone. */
+/* "none" (or an empty value) as zhiyu-boot-guard-exec: no milestone, the decision is the uptime and a running pinger alone. */
 static inline bool
 sm8750_guard_exec_none(const char *name)
 {
@@ -135,23 +135,23 @@ sm8750_guard_reason_name(int reason)
 	return reason == 0 ? "normal" : reason == 2 ? "bootloader" : "not written";
 }
 
-/* What machdep.erhai_boot_guard shows. Times are uptimes in ms (decided 0: not yet; milestone 0: not seen). */
+/* What machdep.zhiyu_boot_guard shows. Times are uptimes in ms (decided 0: not yet; milestone 0: not seen). */
 struct sm8750_guard_view {
 	int         state;              /* SM8750_GUARD_* */
-	uint32_t    secs;               /* erhai-boot-guard */
-	uint32_t    reset_after;        /* erhai-reset-after, when deferred */
+	uint32_t    secs;               /* zhiyu-boot-guard */
+	uint32_t    reset_after;        /* zhiyu-reset-after, when deferred */
 	uint64_t    now_ms, decided_ms, milestone_ms;
 	const char *exec;               /* the milestone process ("" none) */
 	int         reason;             /* the restart reason as last written (2, 0), -1 never written */
 	int         reason_err;         /* the last SDAM write's error, 0 none */
-	bool        keep_reason;        /* erhai-reset-to=bootloader: it stays bootloader */
+	bool        keep_reason;        /* zhiyu-reset-to=bootloader: it stays bootloader */
 	bool        wdt_on;             /* the watchdog is enabled */
 	uint32_t    holders;            /* SM8750_WDT_* */
-	bool        pinging;            /* the guard pings (not erhai-boot-guard-ping=0, no test hang) */
+	bool        pinging;            /* the guard pings (not zhiyu-boot-guard-ping=0, no test hang) */
 	uint64_t    pings, max_gap_ms;  /* the guard's pings, the longest time between two of its ticks */
-	bool        cpu_check;          /* erhai-boot-guard-cpus (default 1): every CPU must keep taking interrupts */
+	bool        cpu_check;          /* zhiyu-boot-guard-cpus (default 1): every CPU must keep taking interrupts */
 	int         stuck_cpu;          /* the CPU found stuck, -1 none */
-	uint32_t    hang_at;            /* erhai-boot-guard-test=hang-at, 0 none */
+	uint32_t    hang_at;            /* zhiyu-boot-guard-test=hang-at, 0 none */
 };
 
 /* One line, NUL-terminated; the length without the NUL (at most LEN - 1). */
@@ -172,13 +172,13 @@ sm8750_guard_format(char *buf, size_t len, const struct sm8750_guard_view *v)
 		SM8750_GUARD_PUT("off: native only (the PSCI conduit is not SMC)\n");
 		break;
 	case SM8750_GUARD_DEFERRED:
-		SM8750_GUARD_PUT("deferred: erhai-reset-after=%u owns the watchdog and the restart reason\n", v->reset_after);
+		SM8750_GUARD_PUT("deferred: zhiyu-reset-after=%u owns the watchdog and the restart reason\n", v->reset_after);
 		break;
 	default:
 		SM8750_GUARD_PUT("%s; restart reason %s", v->state == SM8750_GUARD_HEALTHY ? "healthy" : v->state == SM8750_GUARD_ARMED ?
 		    "armed" : "not healthy (reset into ABL fastboot)", sm8750_guard_reason_name(v->reason));
 		if (v->keep_reason) {
-			SM8750_GUARD_PUT(" (kept: erhai-reset-to)");
+			SM8750_GUARD_PUT(" (kept: zhiyu-reset-to)");
 		}
 		if (v->reason_err != 0) {
 			SM8750_GUARD_PUT(" (SDAM write error %d)", v->reason_err);

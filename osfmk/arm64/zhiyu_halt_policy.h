@@ -3,8 +3,8 @@
  * that they are host-tested (UniXNU-piano tooling/k27/erhai-halt: this file byte for byte, and test_erhai_halt_policy.c).
  * No kernel headers: the compiler's __atomic builtins, which the kernel's os_atomic is made of as well.
  */
-#ifndef ERHAI_HALT_POLICY_H
-#define ERHAI_HALT_POLICY_H
+#ifndef ZHIYU_HALT_POLICY_H
+#define ZHIYU_HALT_POLICY_H
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -18,11 +18,11 @@
 #define SM8750_PSCI_SYSTEM_OFF           0x84000008u
 #define SM8750_PSCI_SYSTEM_RESET         0x84000009u
 
-/* erhai-psci-halt's PE_halt_restart(TYPE) with the switch ON: the PSCI function to call, 0 for none (then it answers -1, what no
+/* zhiyu-psci-halt's PE_halt_restart(TYPE) with the switch ON: the PSCI function to call, 0 for none (then it answers -1, what no
  * PE_halt_restart answered: kPEPanicRestartCPU, kPEPagingOff and the rest keep their course; a panic restart then calls
  * halt_all_cpus(TRUE), whose PEHaltRestart(kPERestartCPU) gets SYSTEM_RESET here, the call halt_all_cpus would make next). */
 static inline uint32_t
-erhai_halt_psci_function(unsigned int type, bool on)
+zhiyu_halt_psci_function(unsigned int type, bool on)
 {
 	if (!on) {
 		return 0;
@@ -38,7 +38,7 @@ erhai_halt_psci_function(unsigned int type, bool on)
 
 /* PEHaltRestart's types that begin an explicit restart or power-off (the ones its 30 s timer covers). */
 static inline bool
-erhai_halt_type_begins(unsigned int type)
+zhiyu_halt_type_begins(unsigned int type)
 {
 	return type == SM8750_PE_HALT_CPU || type == SM8750_PE_RESTART_CPU || type == SM8750_PE_UPS_DELAY_HALT_CPU;
 }
@@ -87,4 +87,4 @@ sm8750_restart_is_started(const uint32_t *word)
 	return (__atomic_load_n(word, __ATOMIC_ACQUIRE) & SM8750_RESTART_STARTED) != 0;
 }
 
-#endif /* ERHAI_HALT_POLICY_H */
+#endif /* ZHIYU_HALT_POLICY_H */

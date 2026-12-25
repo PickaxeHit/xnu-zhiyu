@@ -1,12 +1,12 @@
 /*
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  *
- * k27 0066's string handling (UniXNU-piano tooling/k27/sm8750-bootargs/erhai_bootargs_policy.h, host-tested by
- * tooling/k27/test-sm8750-bootargs.sh; the patch adds this file byte for byte as pexpert/arm/erhai_bootargs_policy.h).
+ * k27 0066's string handling (UniXNU-piano tooling/k27/sm8750-bootargs/zhiyu_bootargs_policy.h, host-tested by
+ * tooling/k27/test-sm8750-bootargs.sh; the patch adds this file byte for byte as pexpert/arm/zhiyu_bootargs_policy.h).
  *
  * DarwinBoot passes at most 1023 bytes of command line (boot_args.CommandLine, BOOT_LINE_LENGTH 1024). The rest of the arguments
- * lives in the ADT: /chosen/erhai-boot-args, or /chosen/erhai-boot-args-NAME when the line says erhai-boot-args=NAME
- * (erhai-boot-args=0: none). The kernel appends that string to a copy of the line, PE_boot_args() returns the copy, and every
+ * lives in the ADT: /chosen/zhiyu-boot-args, or /chosen/zhiyu-boot-args-NAME when the line says zhiyu-boot-args=NAME
+ * (zhiyu-boot-args=0: none). The kernel appends that string to a copy of the line, PE_boot_args() returns the copy, and every
  * PE_parse_boot_argn() sees both. Pure functions: no kernel or libc calls, so the host test compiles this same text.
  */
 #ifndef SM8750_BOOTARGS_POLICY_H
@@ -14,36 +14,36 @@
 
 #include <stddef.h>
 
-#define ERHAI_BOOT_ARGS_SIZE      4096   /* the merged line's buffer: the line, a space, the tail, the NUL */
-#define ERHAI_BOOT_ARGS_PROP      "erhai-boot-args"   /* the /chosen property and the line's selector */
-#define ERHAI_BOOT_ARGS_SET_MAX   15     /* "erhai-boot-args-" + 15 = 31 characters, an ADT property name's limit */
-#define ERHAI_BOOT_ARGS_NAME_SIZE 32
+#define ZHIYU_BOOT_ARGS_SIZE      4096   /* the merged line's buffer: the line, a space, the tail, the NUL */
+#define ZHIYU_BOOT_ARGS_PROP      "zhiyu-boot-args"   /* the /chosen property and the line's selector */
+#define ZHIYU_BOOT_ARGS_SET_MAX   15     /* "zhiyu-boot-args-" + 15 = 31 characters, an ADT property name's limit */
+#define ZHIYU_BOOT_ARGS_NAME_SIZE 32
 
 enum {
-	SM8750_BA_NONE = 0,   /* no selector and no /chosen/erhai-boot-args: nothing appended, nothing logged (the boot of before) */
+	SM8750_BA_NONE = 0,   /* no selector and no /chosen/zhiyu-boot-args: nothing appended, nothing logged (the boot of before) */
 	SM8750_BA_APPENDED,   /* the tail is appended */
-	SM8750_BA_OFF,        /* erhai-boot-args=0 on the line */
+	SM8750_BA_OFF,        /* zhiyu-boot-args=0 on the line */
 	SM8750_BA_BAD_SET,    /* the selector is not 1-15 of A-Z a-z 0-9 . _ - */
 	SM8750_BA_MISSING,    /* the selector names a set the ADT lacks */
 	SM8750_BA_EMPTY,      /* the property holds no argument */
 	SM8750_BA_BAD_CHAR,   /* a byte outside printable ASCII (0x20-0x7e) before the property's NUL */
-	SM8750_BA_TOO_LONG,   /* the line, a space and the tail do not fit ERHAI_BOOT_ARGS_SIZE */
+	SM8750_BA_TOO_LONG,   /* the line, a space and the tail do not fit ZHIYU_BOOT_ARGS_SIZE */
 };
 
 static inline int
-erhai_bootargs_set_char(char c)
+zhiyu_bootargs_set_char(char c)
 {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
 }
 
 /*
- * The property a boot takes. SELECTOR: the line's erhai-boot-args value, NULL when the line has none. Returns 0 with the property
- * name in NAME (ERHAI_BOOT_ARGS_NAME_SIZE bytes), or SM8750_BA_OFF / SM8750_BA_BAD_SET with NAME empty.
+ * The property a boot takes. SELECTOR: the line's zhiyu-boot-args value, NULL when the line has none. Returns 0 with the property
+ * name in NAME (ZHIYU_BOOT_ARGS_NAME_SIZE bytes), or SM8750_BA_OFF / SM8750_BA_BAD_SET with NAME empty.
  */
 static inline int
-erhai_bootargs_property(const char *selector, char *name)
+zhiyu_bootargs_property(const char *selector, char *name)
 {
-	static const char prefix[] = ERHAI_BOOT_ARGS_PROP;
+	static const char prefix[] = ZHIYU_BOOT_ARGS_PROP;
 	size_t i, n;
 
 	name[0] = '\0';
@@ -52,7 +52,7 @@ erhai_bootargs_property(const char *selector, char *name)
 	}
 	if (selector != NULL) {
 		for (n = 0; selector[n] != '\0'; n++) {
-			if (n >= ERHAI_BOOT_ARGS_SET_MAX || !erhai_bootargs_set_char(selector[n])) {
+			if (n >= ZHIYU_BOOT_ARGS_SET_MAX || !zhiyu_bootargs_set_char(selector[n])) {
 				return SM8750_BA_BAD_SET;
 			}
 		}
@@ -80,7 +80,7 @@ erhai_bootargs_property(const char *selector, char *name)
  * *TAIL_LEN the tail's length when it was measured and *TOTAL_LEN the length the merge would have had.
  */
 static inline int
-erhai_bootargs_merge(char *out, size_t out_size, const char *line, size_t line_max, const unsigned char *value, size_t value_size,
+zhiyu_bootargs_merge(char *out, size_t out_size, const char *line, size_t line_max, const unsigned char *value, size_t value_size,
     size_t *tail_len, size_t *total_len)
 {
 	size_t line_len = 0, start = 0, end = 0, i, at = 0;
@@ -130,7 +130,7 @@ erhai_bootargs_merge(char *out, size_t out_size, const char *line, size_t line_m
  * longer than SIZE - 1 cut after its last whole argument. Returns DST's strlen.
  */
 static inline size_t
-erhai_bootargs_clip(char *dst, size_t size, const char *src)
+zhiyu_bootargs_clip(char *dst, size_t size, const char *src)
 {
 	size_t n = 0;
 

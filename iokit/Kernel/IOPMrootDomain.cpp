@@ -6049,10 +6049,10 @@ struct HaltRestartApplierContext {
 } gHaltRestartCtx;
 
 
-/* k27 0068: erhai-halt-trace=1 (osfmk/arm64/machine_routines.c): markers on the halt/restart path, to the console */
-extern "C" uint32_t erhai_halt_trace;
+/* k27 0068: zhiyu-halt-trace=1 (osfmk/arm64/machine_routines.c): markers on the halt/restart path, to the console */
+extern "C" uint32_t zhiyu_halt_trace;
 static inline uint64_t
-erhai_halt_ms(void)
+zhiyu_halt_ms(void)
 {
 	uint64_t ns = 0;
 	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
@@ -6101,13 +6101,13 @@ platformHaltRestartApplier( OSObject * object, void * context )
 	}
 
 	clock_get_uptime(&startTime);
-	if (erhai_halt_trace) {
-		printf("erhai-halt: priority client %u handler %p ->\n", ctx->Counter, notifier ? (void *)VM_KERNEL_UNSLIDE(notifier->handler) : NULL);
+	if (zhiyu_halt_trace) {
+		printf("zhiyu-halt: priority client %u handler %p ->\n", ctx->Counter, notifier ? (void *)VM_KERNEL_UNSLIDE(notifier->handler) : NULL);
 	}
 	ctx->RootDomain->messageClient( ctx->MessageType, object, (void *)&notify );
 	deltaTime = computeDeltaTimeMS(&startTime, &elapsedTime);
-	if (erhai_halt_trace) {
-		printf("erhai-halt: priority client %u returned after %u ms\n", ctx->Counter, deltaTime);
+	if (zhiyu_halt_trace) {
+		printf("zhiyu-halt: priority client %u returned after %u ms\n", ctx->Counter, deltaTime);
 	}
 
 	if ((deltaTime > kPMHaltTimeoutMS) && notifier) {
@@ -6123,8 +6123,8 @@ platformHaltRestartApplier( OSObject * object, void * context )
 static void
 quiescePowerTreeCallback( void * target, void * param )
 {
-	if (erhai_halt_trace) {
-		printf("erhai-halt: PM quiesce callback at t=%llu ms\n", erhai_halt_ms());
+	if (zhiyu_halt_trace) {
+		printf("zhiyu-halt: PM quiesce callback at t=%llu ms\n", zhiyu_halt_ms());
 	}
 	IOLockLock(gPMHaltLock);
 	gPMQuiesced = true;
@@ -6174,18 +6174,18 @@ IOPMrootDomain::handlePlatformHaltRestart( UInt32 pe_type )
 	}
 
 	if (nvramSync) {
-		if (erhai_halt_trace) {
-			printf("erhai-halt: %s: NVRAM sync ->\n", gHaltRestartCtx.LogString);
+		if (zhiyu_halt_trace) {
+			printf("zhiyu-halt: %s: NVRAM sync ->\n", gHaltRestartCtx.LogString);
 		}
 		PESyncNVRAM();
-		if (erhai_halt_trace) {
-			printf("erhai-halt: NVRAM sync returned at t=%llu ms\n", erhai_halt_ms());
+		if (zhiyu_halt_trace) {
+			printf("zhiyu-halt: NVRAM sync returned at t=%llu ms\n", zhiyu_halt_ms());
 		}
 	}
 
 	gHaltRestartCtx.phase = kNotifyPriorityClients;
-	if (erhai_halt_trace) {
-		printf("erhai-halt: phase '%s' at t=%llu ms\n", shutdownPhase2String(gHaltRestartCtx.phase), erhai_halt_ms());
+	if (zhiyu_halt_trace) {
+		printf("zhiyu-halt: phase '%s' at t=%llu ms\n", shutdownPhase2String(gHaltRestartCtx.phase), zhiyu_halt_ms());
 	}
 	// Notify legacy clients
 	applyToInterested(gIOPriorityPowerStateInterest, platformHaltRestartApplier, &gHaltRestartCtx);
@@ -6201,19 +6201,19 @@ IOPMrootDomain::handlePlatformHaltRestart( UInt32 pe_type )
 
 	if (kPEPagingOff != pe_type) {
 		gHaltRestartCtx.phase = kNotifyPowerPlaneDrivers;
-		if (erhai_halt_trace) {
-			printf("erhai-halt: phase '%s' at t=%llu ms\n", shutdownPhase2String(gHaltRestartCtx.phase), erhai_halt_ms());
+		if (zhiyu_halt_trace) {
+			printf("zhiyu-halt: phase '%s' at t=%llu ms\n", shutdownPhase2String(gHaltRestartCtx.phase), zhiyu_halt_ms());
 		}
 		// Notify in power tree order
 		notifySystemShutdown(this, gHaltRestartCtx.MessageType);
-		if (erhai_halt_trace) {
-			printf("erhai-halt: notifySystemShutdown returned at t=%llu ms\n", erhai_halt_ms());
+		if (zhiyu_halt_trace) {
+			printf("zhiyu-halt: notifySystemShutdown returned at t=%llu ms\n", zhiyu_halt_ms());
 		}
 	}
 
 	gHaltRestartCtx.phase = kNotifyHaltRestartAction;
-	if (erhai_halt_trace) {
-		printf("erhai-halt: phase '%s' at t=%llu ms\n", shutdownPhase2String(gHaltRestartCtx.phase), erhai_halt_ms());
+	if (zhiyu_halt_trace) {
+		printf("zhiyu-halt: phase '%s' at t=%llu ms\n", shutdownPhase2String(gHaltRestartCtx.phase), zhiyu_halt_ms());
 	}
 #if defined(XNU_TARGET_OS_OSX)
 	IOCPURunPlatformHaltRestartActions(pe_type);
@@ -6227,15 +6227,15 @@ IOPMrootDomain::handlePlatformHaltRestart( UInt32 pe_type )
 	if ((kPEPagingOff != pe_type) && gPMHaltLock) {
 		gHaltRestartCtx.phase = kQuiescePM;
 		AbsoluteTime quiesceTime = mach_absolute_time();
-		if (erhai_halt_trace) {
-			printf("erhai-halt: phase '%s' at t=%llu ms\n", shutdownPhase2String(gHaltRestartCtx.phase), erhai_halt_ms());
+		if (zhiyu_halt_trace) {
+			printf("zhiyu-halt: phase '%s' at t=%llu ms\n", shutdownPhase2String(gHaltRestartCtx.phase), zhiyu_halt_ms());
 		}
 
 		IOLockLock(gPMHaltLock);
 		gPMQuiesced = false;
 		IOReturn sm8750_quiesce = quiescePowerTree(this, &quiescePowerTreeCallback, &gPMQuiesced);
-		if (erhai_halt_trace) {
-			printf("erhai-halt: quiescePowerTree returned 0x%x; waiting for the callback\n", sm8750_quiesce);
+		if (zhiyu_halt_trace) {
+			printf("zhiyu-halt: quiescePowerTree returned 0x%x; waiting for the callback\n", sm8750_quiesce);
 		}
 		if (sm8750_quiesce == kIOReturnSuccess) {
 			while (!gPMQuiesced) {
@@ -6243,8 +6243,8 @@ IOPMrootDomain::handlePlatformHaltRestart( UInt32 pe_type )
 			}
 		}
 		IOLockUnlock(gPMHaltLock);
-		if (erhai_halt_trace) {
-			printf("erhai-halt: PM quiesced at t=%llu ms\n", erhai_halt_ms());
+		if (zhiyu_halt_trace) {
+			printf("zhiyu-halt: PM quiesced at t=%llu ms\n", zhiyu_halt_ms());
 		}
 		deltaTime = computeDeltaTimeMS(&quiesceTime, &elapsedTime);
 		DLOG("PM quiesce took %u ms\n", deltaTime);

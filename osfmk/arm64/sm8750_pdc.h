@@ -45,7 +45,7 @@
 #define SM8750_PDC_KBD_PIN           129u          /* pinctrl-sm8750.c { 96, 129 } */
 
 /* Hall switch contact bounce filter (drivers/input/keyboard/gpio_keys.c) */
-#define ERHAI_HALL_DEBOUNCE_US      5000u
+#define ZHIYU_HALL_DEBOUNCE_US      5000u
 
 /* SM8750 TLMM GPIO INTR_CFG / INTR_STATUS (drivers/pinctrl/qcom/pinctrl-sm8750.c) */
 #define SM8750_TLMM_INTR_CFG_OFF     0x08u

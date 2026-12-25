@@ -264,9 +264,9 @@ debugger_op debugger_current_op = DBOP_NONE;
 const char *debugger_panic_str = NULL;
 va_list *debugger_panic_args = NULL;
 #if defined(__arm64__) && defined(XNU_VM_GUEST)
-#include <arm64/erhai_reset_cause.h>
-extern void erhai_reset_cause_set(uint8_t cause);
-extern void erhai_panic_record_write(unsigned long caller, const char *fmt, va_list *args);
+#include <arm64/zhiyu_reset_cause.h>
+extern void zhiyu_reset_cause_set(uint8_t cause);
+extern void zhiyu_panic_record_write(unsigned long caller, const char *fmt, va_list *args);
 #endif
 void *debugger_panic_data = NULL;
 uint64_t debugger_panic_options = 0;
@@ -1487,12 +1487,12 @@ debugger_collect_diagnostics(unsigned int exception, unsigned int code, unsigned
 		uint32_t panic_details = 0;
 #if defined(__arm64__) && defined(XNU_VM_GUEST)
 		/* First, before the panic actions and the panic log, either of which may hang: the next boot learns it was a panic. */
-		erhai_reset_cause_set(ERHAI_RESET_PANIC);
+		zhiyu_reset_cause_set(ZHIYU_RESET_PANIC);
 		/* And the panic string, kept across the reset (osfmk/arm64/machine_routines.c), before _doprnt consumes its arguments */
 		if (debugger_current_op == DBOP_PANIC) {
-			erhai_panic_record_write(debugger_panic_caller, debugger_panic_str, debugger_panic_args);
+			zhiyu_panic_record_write(debugger_panic_caller, debugger_panic_str, debugger_panic_args);
 		} else {
-			erhai_panic_record_write(0, debugger_message, NULL);
+			zhiyu_panic_record_write(0, debugger_message, NULL);
 		}
 #endif
 		/* if this is a force-reset panic then capture a log and reboot immediately. */

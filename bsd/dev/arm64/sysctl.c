@@ -178,101 +178,101 @@ SYSCTL_PROC(_machdep, OID_AUTO, sm8750_sleep,
     "sm8750-sleep: suspend-to-idle state and counters");
 
 /* piano (k27 0063): the boot guard: armed or healthy, the restart reason, the watchdog (UniXNU-piano docs/boot-guard.md) */
-extern size_t erhai_boot_guard_format(char *buf, size_t len);
+extern size_t zhiyu_boot_guard_format(char *buf, size_t len);
 
 static int
-sysctl_erhai_boot_guard SYSCTL_HANDLER_ARGS
+sysctl_zhiyu_boot_guard SYSCTL_HANDLER_ARGS
 {
 #pragma unused(arg1, arg2, oidp)
 	char buf[384];
-	size_t n = erhai_boot_guard_format(buf, sizeof(buf));
+	size_t n = zhiyu_boot_guard_format(buf, sizeof(buf));
 	return SYSCTL_OUT(req, buf, n + 1);
 }
 
-SYSCTL_PROC(_machdep, OID_AUTO, erhai_boot_guard,
+SYSCTL_PROC(_machdep, OID_AUTO, zhiyu_boot_guard,
     CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-    0, 0, sysctl_erhai_boot_guard, "A",
-    "erhai-boot-guard: armed/healthy, the restart reason, the watchdog and its pings");
+    0, 0, sysctl_zhiyu_boot_guard, "A",
+    "zhiyu-boot-guard: armed/healthy, the restart reason, the watchdog and its pings");
 
-/* piano: how the last macOS session ended, from the high half of the PMIC SDAM byte erhai-reset-cause-sdam names */
-extern size_t erhai_reset_cause_format(char *buf, size_t len);
+/* piano: how the last macOS session ended, from the high half of the PMIC SDAM byte zhiyu-reset-cause-sdam names */
+extern size_t zhiyu_reset_cause_format(char *buf, size_t len);
 
 static int
-sysctl_erhai_last_reset SYSCTL_HANDLER_ARGS
+sysctl_zhiyu_last_reset SYSCTL_HANDLER_ARGS
 {
 #pragma unused(arg1, arg2, oidp)
 	char buf[192];
-	size_t n = erhai_reset_cause_format(buf, sizeof(buf));
+	size_t n = zhiyu_reset_cause_format(buf, sizeof(buf));
 	return SYSCTL_OUT(req, buf, n + 1);
 }
 
 SYSCTL_PROC(_machdep, OID_AUTO, sm8750_last_reset,
     CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-    0, 0, sysctl_erhai_last_reset, "A",
-    "piano: how the last macOS session ended (erhai-reset-cause-sdam)");
+    0, 0, sysctl_zhiyu_last_reset, "A",
+    "piano: how the last macOS session ended (zhiyu-reset-cause-sdam)");
 
-/* piano: the previous boot's panic string, kept across the reset (erhai-panic-record) */
-extern size_t erhai_panic_record_format(char *buf, size_t len);
+/* piano: the previous boot's panic string, kept across the reset (zhiyu-panic-record) */
+extern size_t zhiyu_panic_record_format(char *buf, size_t len);
 
 static int
-sysctl_erhai_last_panic SYSCTL_HANDLER_ARGS
+sysctl_zhiyu_last_panic SYSCTL_HANDLER_ARGS
 {
 #pragma unused(arg1, arg2, oidp)
 	char buf[384];
-	size_t n = erhai_panic_record_format(buf, sizeof(buf));
+	size_t n = zhiyu_panic_record_format(buf, sizeof(buf));
 	return SYSCTL_OUT(req, buf, n + 1);
 }
 
 SYSCTL_PROC(_machdep, OID_AUTO, sm8750_last_panic,
     CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-    0, 0, sysctl_erhai_last_panic, "A",
-    "piano: the previous boot's panic string, kept across the reset (erhai-panic-record)");
+    0, 0, sysctl_zhiyu_last_panic, "A",
+    "piano: the previous boot's panic string, kept across the reset (zhiyu-panic-record)");
 
 /* piano: what the reset kept of the panic record's area: the canary and the cleared copies the previous boot left */
-extern size_t erhai_panic_area_format(char *buf, size_t len);
+extern size_t zhiyu_panic_area_format(char *buf, size_t len);
 
 static int
-sysctl_erhai_panic_area SYSCTL_HANDLER_ARGS
+sysctl_zhiyu_panic_area SYSCTL_HANDLER_ARGS
 {
 #pragma unused(arg1, arg2, oidp)
 	char buf[320];
-	size_t n = erhai_panic_area_format(buf, sizeof(buf));
+	size_t n = zhiyu_panic_area_format(buf, sizeof(buf));
 	return SYSCTL_OUT(req, buf, n + 1);
 }
 
-SYSCTL_PROC(_machdep, OID_AUTO, erhai_panic_area,
+SYSCTL_PROC(_machdep, OID_AUTO, zhiyu_panic_area,
     CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-    0, 0, sysctl_erhai_panic_area, "A",
-    "piano: what the last reset kept of the panic record's area (erhai-panic-record)");
+    0, 0, sysctl_zhiyu_panic_area, "A",
+    "piano: what the last reset kept of the panic record's area (zhiyu-panic-record)");
 
 /* piano: the console output from just before the previous boot's panic to its reset, kept across the reset with the record */
-extern const char *erhai_panic_console(uint32_t *len);
+extern const char *zhiyu_panic_console(uint32_t *len);
 
 static int
-sysctl_erhai_last_console SYSCTL_HANDLER_ARGS
+sysctl_zhiyu_last_console SYSCTL_HANDLER_ARGS
 {
 #pragma unused(arg1, arg2, oidp)
 	if (!kauth_cred_issuser(kauth_cred_get())) {
 		return EPERM;
 	}
 	uint32_t len = 0;
-	const char *text = erhai_panic_console(&len);
+	const char *text = zhiyu_panic_console(&len);
 	return SYSCTL_OUT(req, text, len + 1);
 }
 
 SYSCTL_PROC(_machdep, OID_AUTO, sm8750_last_console,
     CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
-    0, 0, sysctl_erhai_last_console, "A",
+    0, 0, sysctl_zhiyu_last_console, "A",
     "piano: the console output from just before the previous boot's panic to its reset, '?' for bytes that are not text (root)");
 
 /* piano (k27 0069): a restart has begun (the boot guard no longer writes the restart reason); PE_halt_restart through PSCI */
 extern void sm8750_restart_begin(const char *who, int wait);
 extern int sm8750_restart_started(void);
-extern int erhai_psci_halt_get(void);
-extern int erhai_psci_halt_set(int on);
+extern int zhiyu_psci_halt_get(void);
+extern int zhiyu_psci_halt_set(int on);
 
 static int
-sysctl_erhai_restart_started SYSCTL_HANDLER_ARGS
+sysctl_zhiyu_restart_started SYSCTL_HANDLER_ARGS
 {
 #pragma unused(arg1, arg2, oidp)
 	int new_value = 0, changed = 0;
@@ -288,26 +288,26 @@ sysctl_erhai_restart_started SYSCTL_HANDLER_ARGS
 
 SYSCTL_PROC(_machdep, OID_AUTO, sm8750_restart_started,
     CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    0, 0, sysctl_erhai_restart_started, "I",
+    0, 0, sysctl_zhiyu_restart_started, "I",
     "piano: 1 once a restart or power-off has begun (write 1 before a restart reason of your own): the boot guard leaves it alone");
 
 static int
-sysctl_erhai_psci_halt SYSCTL_HANDLER_ARGS
+sysctl_zhiyu_psci_halt SYSCTL_HANDLER_ARGS
 {
 #pragma unused(arg1, arg2, oidp)
 	int new_value = 0, changed = 0;
-	int error = sysctl_io_number(req, erhai_psci_halt_get(), sizeof(int), &new_value, &changed);
+	int error = sysctl_io_number(req, zhiyu_psci_halt_get(), sizeof(int), &new_value, &changed);
 	if (error == 0 && changed) {
-		int err = erhai_psci_halt_set(new_value);
+		int err = zhiyu_psci_halt_set(new_value);
 		error = err == 0 ? 0 : err == -1 ? EINVAL : err == -2 ? ENOTSUP : EBUSY;
 	}
 	return error;
 }
 
-SYSCTL_PROC(_machdep, OID_AUTO, erhai_psci_halt,
+SYSCTL_PROC(_machdep, OID_AUTO, zhiyu_psci_halt,
     CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    0, 0, sysctl_erhai_psci_halt, "I",
-    "erhai-psci-halt: 1 a restart is PSCI SYSTEM_RESET, a power-off PSCI SYSTEM_OFF (PE_halt_restart); 0 off");
+    0, 0, sysctl_zhiyu_psci_halt, "I",
+    "zhiyu-psci-halt: 1 a restart is PSCI SYSTEM_RESET, a power-off PSCI SYSTEM_OFF (PE_halt_restart); 0 off");
 #endif /* defined(XNU_VM_GUEST) */
 
 #if defined(HAS_IPI)

@@ -2796,10 +2796,10 @@ cleanup_rosetta_fp:
 		}
 	}
 #if defined(XNU_VM_GUEST) && defined(__arm64__)
-	/* piano (k27 0063): erhai-boot-guard's milestone, the exec of erhai-boot-guard-exec (launchd unless given) */
+	/* piano (k27 0063): zhiyu-boot-guard's milestone, the exec of zhiyu-boot-guard-exec (launchd unless given) */
 	{
-		extern void erhai_boot_guard_exec(const char *comm);
-		erhai_boot_guard_exec(p->p_comm);
+		extern void zhiyu_boot_guard_exec(const char *comm);
+		zhiyu_boot_guard_exec(p->p_comm);
 	}
 #endif
 

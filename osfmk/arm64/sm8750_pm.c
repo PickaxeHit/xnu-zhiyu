@@ -30,7 +30,7 @@
  *
  * Choice: the deepest enabled level up to sm8750-cpuidle=N whose min-residency fits before the CPU's next timer deadline
  * (cpu_data rtcPop, what XNU programmed the decrementer with) and whose exit latency fits every latency hold
- * (sm8750_cpuidle_latency_hold: ErhaiTouch's DMA reads, 2000 us), else WFI.
+ * (sm8750_cpuidle_latency_hold: ZhiyuTouch's DMA reads, 2000 us), else WFI.
  *
  * sm8750-cpuidle-pd=1 (experimental) asks for the CPU state as a power-down (StateType set). Gunyah then restarts the vCPU at the
  * entry point with the MMU off (vcpu_warm_reset): the reset vector, resume_idle_cpu, start_cpu and arm_init_idle_cpu, XNU's path
@@ -66,7 +66,7 @@
 #include <arm64/sm8750_pdc.h>
 #include <IOKit/IOReturn.h>
 #include <arm64/sm8750_ipcc.h>
-#include <arm64/erhai_reset_cause.h>   /* the wake-reason byte's high half */
+#include <arm64/zhiyu_reset_cause.h>   /* the wake-reason byte's high half */
 
 _Static_assert(SM8750_PRINTF_LINE_MAX == SERIAL_CONS_BUF_SIZE - 2u,
     "printf line limit must match XNU SERIAL_CONS_BUF_SIZE");
@@ -1591,7 +1591,7 @@ STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, sm8750_cpuidle_init);
  * The Gunyah watchdog (32 s bite) is armed from entry, pinged by the loop every 5 s, and kept for 240 s after wake: a hang
  * anywhere in that path resets the tablet instead of leaving it dark (sm8750-sleep-wdt=0 turns this off). Since k27 0063 the
  * watchdog has one owner (machine_routines.c sm8750_watchdog_*): this path holds it from the entry to the end of the wake
- * window, and the loop pings it whoever holds it (0056's erhai-reset-after, 0063's erhai-boot-guard), as their thread calls
+ * window, and the loop pings it whoever holds it (0056's zhiyu-reset-after, 0063's zhiyu-boot-guard), as their thread calls
  * are frozen with everything else.
  *
  * What this does not do: the RPMh sleep votes. CX collapse and DDR self-refresh need every APPS vote dropped by its driver
@@ -1648,7 +1648,7 @@ static volatile uint32_t *sm8750_pdc_spicfg;
 static uint32_t sm8750_spmi_count;
 static int sm8750_pon_apid = -1, sm8750_typec_apid = -1;
 static int sm8750_rtc_read_apid = -1, sm8750_rtc_alarm_apid = -1;
-static volatile uint32_t *erhai_hall, *sm8750_kbd_status;   /* TLMM pin pages: +0 CTL, +4 IO, +8 INTR_CFG, +0xc INTR_STATUS */
+static volatile uint32_t *zhiyu_hall, *sm8750_kbd_status;   /* TLMM pin pages: +0 CTL, +4 IO, +8 INTR_CFG, +0xc INTR_STATUS */
 static bool sm8750_sleep_hw_ready;
 
 /* Unified PDC wakeup state (Linux drivers/irqchip/qcom-pdc.c, spmi-pmic-arb.c, rtc-pm8xxx.c). */
@@ -1762,7 +1762,7 @@ sm8750_spmi_read(int apid, uint8_t reg, uint8_t *value, unsigned n)
 		return -1;
 	}
 	volatile uint32_t *ch = sm8750_spmi_obsv + (0x20 >> 2) * (uint32_t)apid;
-	/* A command another reader (ErhaiButtons, Sm8750Power) had in flight when its thread stopped finishes first. */
+	/* A command another reader (ZhiyuButtons, Sm8750Power) had in flight when its thread stopped finishes first. */
 	(void)sm8750_spmi_done(&ch[2], 2000);
 	ch[0] = (1u << 27) | ((uint32_t)reg << 4) | (n - 1);
 	if (!sm8750_spmi_done(&ch[2], 100000)) {
@@ -1949,7 +1949,7 @@ sm8750_typec_find(void)
 }
 
 /*
- * A driver's handler may have the line while the system is awake (ErhaiButtons: the PMIC arbiter's). A suspend enables the line
+ * A driver's handler may have the line while the system is awake (ZhiyuButtons: the PMIC arbiter's). A suspend enables the line
  * itself and takes its interrupts by hand, whoever attached it; the driver sets it up again at its wake.
  */
 static bool
@@ -1989,7 +1989,7 @@ sm8750_sleep_hw_setup(void)
 			printf("sm8750-sleep: SPMI arbiter version %#x, %u APIDs: not v7, no power key wake\n", version, count);
 		}
 	}
-	erhai_hall = (volatile uint32_t *)ml_io_map(SM8750_TLMM + (uint64_t)sm8750_gpio_hall * 0x1000ULL, 0x1000);
+	zhiyu_hall = (volatile uint32_t *)ml_io_map(SM8750_TLMM + (uint64_t)sm8750_gpio_hall * 0x1000ULL, 0x1000);
 	sm8750_kbd_status = (volatile uint32_t *)ml_io_map(SM8750_TLMM + (uint64_t)sm8750_gpio_kbd_status * 0x1000ULL, 0x1000);
 	sm8750_pdc_base = (volatile uint8_t *)ml_io_map(SM8750_PDC_BASE_PA, SM8750_PDC_SIZE);
 	sm8750_pdc_spicfg = (volatile uint32_t *)ml_io_map(SM8750_PDC_SPI_CFG_PAGE_PA, 0x1000);
@@ -2002,7 +2002,7 @@ sm8750_sleep_hw_setup(void)
 	}
 	if (sm8750_pdc_ok) {
 		uint32_t hall_pin = sm8750_tlmm_gpio_to_pdc_pin(sm8750_gpio_hall);
-		if (hall_pin != 0u && sm8750_pdc_pin_to_intid(hall_pin) == SM8750_PDC_HALL_INTID && erhai_hall != NULL) {
+		if (hall_pin != 0u && sm8750_pdc_pin_to_intid(hall_pin) == SM8750_PDC_HALL_INTID && zhiyu_hall != NULL) {
 			sm8750_pdc_hall_attached = sm8750_pdc_line_take(SM8750_PDC_HALL_INTID, true);
 		}
 		if (sm8750_spmi_intr != NULL && sm8750_pdc_pin_to_intid(SM8750_PDC_SPMI_PIN) == SM8750_PDC_SPMI_INTID) {
@@ -2014,7 +2014,7 @@ sm8750_sleep_hw_setup(void)
 	printf("sm8750-sleep: wake sources: PON APID %d (ee0 %d), RTC r/a APID %d/%d (ee0 %d), cover gpio%u IO %#x, "
 	    "keyboard gpio%u INTR_CFG %#x, Type-C APID %d, PDC v%#x (%s, spi hall:%d spmi:%d)\n",
 	    sm8750_pon_apid, sm8750_pon_chnl != NULL ? 1 : 0, sm8750_rtc_read_apid, sm8750_rtc_alarm_apid,
-	    sm8750_rtc_alarm_chnl != NULL ? 1 : 0, sm8750_gpio_hall, erhai_hall ? erhai_hall[1] : 0,
+	    sm8750_rtc_alarm_chnl != NULL ? 1 : 0, sm8750_gpio_hall, zhiyu_hall ? zhiyu_hall[1] : 0,
 	    sm8750_gpio_kbd_status, sm8750_kbd_status ? sm8750_kbd_status[2] : 0, sm8750_typec_apid,
 	    sm8750_pdc_version, sm8750_pdc_ok ? "v3.2+" : "refused",
 	    sm8750_pdc_hall_attached ? 1 : 0, sm8750_pdc_spmi_attached ? 1 : 0);
@@ -2063,10 +2063,10 @@ sm8750_pdc_arm_s2idle(const struct sm8750_pm_wake *b)
 	if (!sm8750_pdc_ok) {
 		return;
 	}
-	if ((b->src & SM8750_SRC_LID) != 0u && sm8750_pdc_hall_attached && erhai_hall != NULL) {
-		uint32_t cfg = erhai_hall[SM8750_TLMM_INTR_CFG_OFF >> 2];
-		erhai_hall[SM8750_TLMM_INTR_CFG_OFF >> 2] = sm8750_tlmm_intr_cfg_arm(cfg, true);
-		erhai_hall[SM8750_TLMM_INTR_STS_OFF >> 2] = 1u;
+	if ((b->src & SM8750_SRC_LID) != 0u && sm8750_pdc_hall_attached && zhiyu_hall != NULL) {
+		uint32_t cfg = zhiyu_hall[SM8750_TLMM_INTR_CFG_OFF >> 2];
+		zhiyu_hall[SM8750_TLMM_INTR_CFG_OFF >> 2] = sm8750_tlmm_intr_cfg_arm(cfg, true);
+		zhiyu_hall[SM8750_TLMM_INTR_STS_OFF >> 2] = 1u;
 		__builtin_arm_dsb(DSB_SY);
 		uint32_t pin = sm8750_tlmm_gpio_to_pdc_pin(sm8750_gpio_hall);
 		uint32_t pcfg = sm8750_pdc_rd32(SM8750_PDC_IRQ_CFG_BASE + 4u * pin);
@@ -2140,10 +2140,10 @@ sm8750_pdc_disarm_s2idle(void)
 			uint32_t pcfg = sm8750_pdc_rd32(SM8750_PDC_IRQ_CFG_BASE + 4u * pin);
 			sm8750_pdc_wr32(SM8750_PDC_IRQ_CFG_BASE + 4u * pin, sm8750_pdc_irq_cfg_disarm(pcfg, true));
 		}
-		if (erhai_hall != NULL && sm8750_pdc_hall_armed) {
-			uint32_t cfg = erhai_hall[SM8750_TLMM_INTR_CFG_OFF >> 2];
-			erhai_hall[SM8750_TLMM_INTR_CFG_OFF >> 2] = sm8750_tlmm_intr_cfg_disarm(cfg);
-			erhai_hall[SM8750_TLMM_INTR_STS_OFF >> 2] = 1u;
+		if (zhiyu_hall != NULL && sm8750_pdc_hall_armed) {
+			uint32_t cfg = zhiyu_hall[SM8750_TLMM_INTR_CFG_OFF >> 2];
+			zhiyu_hall[SM8750_TLMM_INTR_CFG_OFF >> 2] = sm8750_tlmm_intr_cfg_disarm(cfg);
+			zhiyu_hall[SM8750_TLMM_INTR_STS_OFF >> 2] = 1u;
 			__builtin_arm_dsb(DSB_SY);
 		}
 	}
@@ -2173,7 +2173,7 @@ sm8750_wake_baseline(struct sm8750_pm_wake *b)
 	uint8_t pon = 0, misc = 0;
 	bool pon_ok = sm8750_pon_apid >= 0 && sm8750_spmi_read(sm8750_pon_apid, SM8750_PON_RT_STS, &pon, 1) == 0;
 	bool usb_ok = sm8750_typec_apid >= 0 && sm8750_spmi_read(sm8750_typec_apid, 0x0b, &misc, 1) == 0;
-	sm8750_pm_wake_arm(b, sm8750_sleep_wake, sm8750_pon_apid >= 0, pon_ok, pon, erhai_hall != NULL, erhai_hall ? erhai_hall[1] : 0,
+	sm8750_pm_wake_arm(b, sm8750_sleep_wake, sm8750_pon_apid >= 0, pon_ok, pon, zhiyu_hall != NULL, zhiyu_hall ? zhiyu_hall[1] : 0,
 	    sm8750_kbd_status != NULL, sm8750_kbd_status ? sm8750_kbd_status[2] : 0, usb_ok, misc);
 	if (sm8750_kbd_status != NULL && (b->src & SM8750_SRC_KEYBOARD) != 0u) {
 		/* SM8750 TLMM INTR_STATUS (+0x0c) clears on writing 0 (Linux pinctrl-msm.c / pinctrl-sm8750.c). */
@@ -2192,7 +2192,7 @@ sm8750_wake_poll(struct sm8750_pm_wake *b)
 	bool pon_ok = poll_pon && sm8750_spmi_read(sm8750_pon_apid, SM8750_PON_RT_STS, &pon, 1) == 0;
 	bool usb_ok = (b->src & SM8750_SRC_USB) && sm8750_spmi_read(sm8750_typec_apid, 0x0b, &misc, 1) == 0;
 	return sm8750_pm_wake_check(b, pon_ok, pon,
-	    ((b->src & SM8750_SRC_LID) && !sm8750_pdc_hall_armed) ? erhai_hall[1] : !b->closed,
+	    ((b->src & SM8750_SRC_LID) && !sm8750_pdc_hall_armed) ? zhiyu_hall[1] : !b->closed,
 	    (b->src & SM8750_SRC_KEYBOARD) ? sm8750_kbd_status[3] : 0, usb_ok, misc);
 }
 
@@ -2230,7 +2230,7 @@ sm8750_wdt_tick(thread_call_param_t p0 __unused, thread_call_param_t p1 __unused
 		sm8750_watchdog_release(SM8750_WDT_SLEEP);
 		sm8750_wdt_on = false;
 		printf("sm8750-sleep: the wake went through: %s\n", sm8750_watchdog_enabled() ?
-		    "the Gunyah watchdog stays on (held by erhai-reset-after or erhai-boot-guard)" : "the Gunyah watchdog is off again");
+		    "the Gunyah watchdog stays on (held by zhiyu-reset-after or zhiyu-boot-guard)" : "the Gunyah watchdog is off again");
 	}
 }
 
@@ -2592,7 +2592,7 @@ sm8750_ipcc_mmio_wr(void *ctx, uint32_t off, uint32_t val)
 /*
  * IPCC SPI 229 (INTID 261) is not a system wakeup source: clear pending doorbell
  * signals in place following Linux drivers/mailbox/qcom-ipcc.c (qcom_ipcc_irq_fn),
- * count them, and return to s2idle. ErhaiAdsp drains the GLINK FIFO unconditionally
+ * count them, and return to s2idle. ZhiyuAdsp drains the GLINK FIFO unconditionally
  * on wake so no messages are lost.
  */
 static void
@@ -2609,8 +2609,8 @@ static int
 sm8750_handle_hall_irq(struct sm8750_pm_wake *b)
 {
 	sm8750_pdc_hall_irqs++;
-	if (erhai_hall != NULL) {
-		erhai_hall[SM8750_TLMM_INTR_STS_OFF >> 2] = 1u;
+	if (zhiyu_hall != NULL) {
+		zhiyu_hall[SM8750_TLMM_INTR_STS_OFF >> 2] = 1u;
 		__builtin_arm_dsb(DSB_SY);
 	}
 	uint32_t pin = sm8750_tlmm_gpio_to_pdc_pin(sm8750_gpio_hall);
@@ -2620,8 +2620,8 @@ sm8750_handle_hall_irq(struct sm8750_pm_wake *b)
 		    sm8750_pdc_irq_cfg_arm(pcfg, SM8750_PDC_EDGE_DUAL, true));
 	}
 	/* Hall switch contact bounce filter (drivers/input/keyboard/gpio_keys.c: 5 ms debounce). */
-	delay(ERHAI_HALL_DEBOUNCE_US);
-	return erhai_hall != NULL && sm8750_pm_wake_cover(b, erhai_hall[1]) ? SM8750_WAKE_LID : 0;
+	delay(ZHIYU_HALL_DEBOUNCE_US);
+	return zhiyu_hall != NULL && sm8750_pm_wake_cover(b, zhiyu_hall[1]) ? SM8750_WAKE_LID : 0;
 }
 
 static int
@@ -2723,7 +2723,7 @@ sm8750_sdam2_write_forensics(uint32_t elapsed_s, uint32_t poll_count, uint32_t w
 	const uint16_t e16 = elapsed_s > 0xffffu ? 0xffffu : (uint16_t)elapsed_s;
 	const uint16_t p16 = poll_count > 0xffffu ? 0xffffu : (uint16_t)poll_count;
 	const uint16_t q16 = wake_irq > 0xffffu ? 0xffffu : (uint16_t)wake_irq;
-	const uint8_t r8 = reason > 0 && reason <= (uint8_t)~ERHAI_RESET_MASK ? (uint8_t)reason : 0u;
+	const uint8_t r8 = reason > 0 && reason <= (uint8_t)~ZHIYU_RESET_MASK ? (uint8_t)reason : 0u;
 	const uint8_t buf[8] = {
 		(uint8_t)(e16 & 0xffu),
 		(uint8_t)((e16 >> 8) & 0xffu),
@@ -2735,11 +2735,11 @@ sm8750_sdam2_write_forensics(uint32_t elapsed_s, uint32_t poll_count, uint32_t w
 		flags,
 	};
 	/* drivers/nvmem/qcom-spmi-sdam.c: persist packed v1 forensics in SDAM2 0x68..0x6f across reset. The wake reason takes the
-	 * low half of its byte: the high half is how the last session ended (erhai_reset_cause.h), which this does not touch. */
-	_Static_assert(SM8750_WAKE_CANCELLED <= (uint8_t)~ERHAI_RESET_MASK, "a wake reason fits the low half of its byte");
+	 * low half of its byte: the high half is how the last session ended (zhiyu_reset_cause.h), which this does not touch. */
+	_Static_assert(SM8750_WAKE_CANCELLED <= (uint8_t)~ZHIYU_RESET_MASK, "a wake reason fits the low half of its byte");
 	for (unsigned i = 0; i < sizeof(buf); i++) {
 		const uint8_t reg = (uint8_t)(SM8750_SLEEP_SDAM_OFFSET + i);
-		(void)(i == 6 ? sm8750_sdam_update8(SM8750_SDAM2_PPID, reg, (uint8_t)~ERHAI_RESET_MASK, buf[i]) :
+		(void)(i == 6 ? sm8750_sdam_update8(SM8750_SDAM2_PPID, reg, (uint8_t)~ZHIYU_RESET_MASK, buf[i]) :
 		    sm8750_sdam_write8(SM8750_SDAM2_PPID, reg, buf[i]));
 	}
 }
@@ -2847,7 +2847,7 @@ sm8750_s2idle_loop(struct sm8750_pm_wake *b, cpu_data_t *cdp, struct sm8750_idle
 	return reason;
 }
 
-/* After a power key wake: until the key is up (at most 3 s), so that ErhaiButtons sees no press and macOS no sleep request. */
+/* After a power key wake: until the key is up (at most 3 s), so that ZhiyuButtons sees no press and macOS no sleep request. */
 static void
 sm8750_wait_power_release(bool *ipi)
 {
@@ -2870,7 +2870,7 @@ sm8750_wait_power_release(bool *ipi)
  * sm8750_s2idle_cancel(who, why), or IOPMrootDomain's callPlatformFunction("sm8750-sleep-cancel", who, why) without linking this
  * kernel, during its kOff (setPowerState) or its PreSleep platform action. The suspend then does not happen: it returns before
  * the park (or abandons the park, as for a CPU that does not park), the platform wake actions run, every driver is taken up
- * again and the wake reason is "erhai_board.cancelled". The window (sm8750_s2idle_policy.h) opens when the root domain starts taking
+ * again and the wake reason is "zhiyu_board.cancelled". The window (sm8750_s2idle_policy.h) opens when the root domain starts taking
  * the drivers down and shuts at the freeze; outside it the request is refused, logged, and the sleep goes on as before. sm8750-sleep-cancel-test=N: the kernel itself asks, as a driver would, at PreSleep of suspend N.
  */
 static uint32_t sm8750_sleep_cancel_test;          /* sm8750-sleep-cancel-test=N */
@@ -3071,7 +3071,7 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
 	sm8750_wake_baseline(&base);
 	/* An open raw Hall baseline can precede the debounced notification.
 	 * After a closed baseline, the normal lid wake detector stays armed. */
-	if (erhai_hall != NULL && !base.closed) {
+	if (zhiyu_hall != NULL && !base.closed) {
 		sm8750_s2idle_lid_opened();
 	}
 	sm8750_wdt_arm();
@@ -3425,7 +3425,7 @@ sm8750_sleep_init(void)
 	}
 	uint32_t reset_after = 0;
 	if (sm8750_sleep_max_s == 0 && (sm8750_sleep_test_s != 0 ||
-	    (PE_parse_boot_argn("erhai-reset-after", &reset_after, sizeof(reset_after)) && reset_after != 0))) {
+	    (PE_parse_boot_argn("zhiyu-reset-after", &reset_after, sizeof(reset_after)) && reset_after != 0))) {
 		sm8750_sleep_max_s = 30;                   /* an unattended test always comes back */
 	}
 	sm8750_pm_probe();

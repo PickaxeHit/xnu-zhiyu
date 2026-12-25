@@ -963,7 +963,7 @@ ml_read_psci_conduit(void)
 
 #if defined(XNU_VM_GUEST)
 /*
- * piano (k27 0056): erhai-reset-after=<seconds> for unattended native bring-up. A timer pets the Gunyah watchdog every
+ * piano (k27 0056): zhiyu-reset-after=<seconds> for unattended native bring-up. A timer pets the Gunyah watchdog every
  * 10 s and, once the uptime passes the limit, logs and resets through PSCI SYSTEM_RESET on the ADT's conduit (a warm
  * reset: the pstore-console zone survives for Ubuntu to read). The watchdog (Gunyah SMCCC vendor-hyp service, SET_TIME
  * bark/bite in ms <= 32768, CONTROL 3 = enable) is the backstop for hangs and panics that stop the timer: no pet for 32 s
@@ -974,17 +974,17 @@ ml_read_psci_conduit(void)
 #include <kern/processor.h>
 #include <arm64/sm8750_pm.h>
 #include "sm8750_guard_policy.h"
-#include "erhai_halt_policy.h"
+#include "zhiyu_halt_policy.h"
 #include "sm8750_orderly_policy.h"
-#include "erhai_reset_cause.h"
-#include "erhai_panic_record.h"
+#include "zhiyu_reset_cause.h"
+#include "zhiyu_panic_record.h"
 #define GH_WDT_CONTROL  0x86000005ULL
 #define GH_WDT_STATUS   0x86000006ULL
 #define GH_WDT_PING     0x86000007ULL
 #define GH_WDT_SET_TIME 0x86000008ULL
 
-static uint64_t erhai_reset_after_ns;
-static thread_call_t erhai_reset_call;
+static uint64_t zhiyu_reset_after_ns;
+static thread_call_t zhiyu_reset_call;
 
 static uint64_t
 sm8750_smc(uint64_t fn, uint64_t a1, uint64_t a2)
@@ -999,8 +999,8 @@ sm8750_smc(uint64_t fn, uint64_t a1, uint64_t a2)
 }
 
 /*
- * k27 0063: the Gunyah watchdog has one owner, here. Its holders (sm8750_guard_policy.h SM8750_WDT_*): erhai-reset-after (0056) and
- * erhai-boot-guard (0063) for the whole boot, sm8750-sleep (0062) from a suspend's entry to 240 s after its wake. The first holder
+ * k27 0063: the Gunyah watchdog has one owner, here. Its holders (sm8750_guard_policy.h SM8750_WDT_*): zhiyu-reset-after (0056) and
+ * zhiyu-boot-guard (0063) for the whole boot, sm8750-sleep (0062) from a suspend's entry to 240 s after its wake. The first holder
  * enables it (STATUS, SET_TIME bark 30 s / bite 32 s, CONTROL 3), the last one out disables it (CONTROL 2), so 0062's end of its
  * wake window no longer turns off a watchdog another holder still needs. Anyone may ping it (0056's and the guard's thread calls,
  * 0062's loop while the thread calls are frozen); a ping is a no-op while it is off. Native only (the SMC conduit).
@@ -1072,18 +1072,18 @@ sm8750_psci_reset(void)
 }
 
 static void
-erhai_reset_tick(thread_call_param_t p0 __unused, thread_call_param_t p1 __unused)
+zhiyu_reset_tick(thread_call_param_t p0 __unused, thread_call_param_t p1 __unused)
 {
 	uint64_t now;
 	absolutetime_to_nanoseconds(mach_absolute_time(), &now);
-	if (now >= erhai_reset_after_ns) {
+	if (now >= zhiyu_reset_after_ns) {
 		uint32_t dump = 0;
-		if (PE_parse_boot_argn("erhai-fbdump", &dump, sizeof(dump)) && dump == 1) {
+		if (PE_parse_boot_argn("zhiyu-fbdump", &dump, sizeof(dump)) && dump == 1) {
 			sm8750_watchdog_ping();
 			console_dump_boot_framebuffer();
 		}
-		printf("erhai-reset-after: %llu s reached, PSCI SYSTEM_RESET\n", erhai_reset_after_ns / NSEC_PER_SEC);
-		erhai_reset_cause_set(ERHAI_RESET_TIMED);
+		printf("zhiyu-reset-after: %llu s reached, PSCI SYSTEM_RESET\n", zhiyu_reset_after_ns / NSEC_PER_SEC);
+		zhiyu_reset_cause_set(ZHIYU_RESET_TIMED);
 		delay(200000);
 		sm8750_psci_reset();
 		return;   /* still here: the watchdog (no more pets) takes the tablet down within 32 s */
@@ -1091,11 +1091,11 @@ erhai_reset_tick(thread_call_param_t p0 __unused, thread_call_param_t p1 __unuse
 	sm8750_watchdog_ping();
 	uint64_t deadline;
 	clock_interval_to_deadline(10, NSEC_PER_SEC, &deadline);
-	thread_call_enter_delayed(erhai_reset_call, deadline);
+	thread_call_enter_delayed(zhiyu_reset_call, deadline);
 }
 
 /*
- * k27 0057: erhai-reset-to=bootloader. ABL boots the installed OS after a reset unless the PMIC restart reason says
+ * k27 0057: zhiyu-reset-to=bootloader. ABL boots the installed OS after a reset unless the PMIC restart reason says
  * otherwise; that reason is byte 0x48 of the SID 0 SDAM peripheral (PPID 0x071), bits 1-7 (2 = bootloader), bit 0 kept.
  * It is written once at EARLY_BOOT through the SPMI PMIC arbiter (v7 on SM8750: version/count at 0x0C400000, APID map at
  * +0x2000 with the PPID in bits 19:8, owner table at 0x0C42D000 with the APPS EE = 0, observer channels at 0x0C440000 +
@@ -1341,7 +1341,7 @@ sm8750_sdam_update_locked(volatile uint32_t *obsv, volatile uint32_t *chnl, uint
 	return rb == want ? 0 : -7;
 }
 
-/* sm8750_sdam_write8 for the bits of MASK only, so two users can share a byte (erhai_reset_cause.h). */
+/* sm8750_sdam_write8 for the bits of MASK only, so two users can share a byte (zhiyu_reset_cause.h). */
 __attribute__((used)) int
 sm8750_sdam_update8(uint16_t ppid, uint8_t reg, uint8_t mask, uint8_t val)
 {
@@ -1406,97 +1406,97 @@ sm8750_sdam_write8_now(uint16_t ppid, uint8_t reg, uint8_t val)
 }
 
 /*
- * How the last macOS session ended (erhai_reset_cause.h), in the high half of the SDAM2 byte erhai-reset-cause-sdam=<offset> names
+ * How the last macOS session ended (zhiyu_reset_cause.h), in the high half of the SDAM2 byte zhiyu-reset-cause-sdam=<offset> names
  * (board.toml [reset]; absent or 0: off), the sleep forensics' wake-reason byte. The boot reads it into machdep.sm8750_last_reset and
- * writes NONE; erhai_reset_cause_set writes a cause just before a reset. The SDAM keeps its bytes across every reset, and DRAM
+ * writes NONE; zhiyu_reset_cause_set writes a cause just before a reset. The SDAM keeps its bytes across every reset, and DRAM
  * does not keep them well enough.
  */
-static uint8_t erhai_reset_cause_reg;           /* 0: off */
-static uint8_t erhai_reset_cause_now;           /* the cause as this boot last wrote it */
-static uint8_t erhai_reset_cause_last;          /* the previous session's byte, read at boot */
-static bool erhai_reset_cause_orderly;          /* an orderly restart or power-off has begun */
+static uint8_t zhiyu_reset_cause_reg;           /* 0: off */
+static uint8_t zhiyu_reset_cause_now;           /* the cause as this boot last wrote it */
+static uint8_t zhiyu_reset_cause_last;          /* the previous session's byte, read at boot */
+static bool zhiyu_reset_cause_orderly;          /* an orderly restart or power-off has begun */
 
 void
-erhai_reset_cause_set(uint8_t cause)
+zhiyu_reset_cause_set(uint8_t cause)
 {
-	if (cause == ERHAI_RESET_RESTART || cause == ERHAI_RESET_POWER_OFF) {
-		os_atomic_store(&erhai_reset_cause_orderly, true, relaxed);
+	if (cause == ZHIYU_RESET_RESTART || cause == ZHIYU_RESET_POWER_OFF) {
+		os_atomic_store(&zhiyu_reset_cause_orderly, true, relaxed);
 	}
-	const uint8_t value = erhai_reset_cause_value(cause, os_atomic_load(&erhai_reset_cause_orderly, relaxed));
-	const uint8_t now = os_atomic_load(&erhai_reset_cause_now, relaxed);
-	if (erhai_reset_cause_reg == 0 || !erhai_reset_cause_replaces(value, now)) {
+	const uint8_t value = zhiyu_reset_cause_value(cause, os_atomic_load(&zhiyu_reset_cause_orderly, relaxed));
+	const uint8_t now = os_atomic_load(&zhiyu_reset_cause_now, relaxed);
+	if (zhiyu_reset_cause_reg == 0 || !zhiyu_reset_cause_replaces(value, now)) {
 		return;
 	}
-	if (sm8750_sdam_update8_now(SDAM_PPID, erhai_reset_cause_reg, ERHAI_RESET_MASK, value) == 0) {
-		os_atomic_store(&erhai_reset_cause_now, value, relaxed);
+	if (sm8750_sdam_update8_now(SDAM_PPID, zhiyu_reset_cause_reg, ZHIYU_RESET_MASK, value) == 0) {
+		os_atomic_store(&zhiyu_reset_cause_now, value, relaxed);
 	}
 }
 
 size_t
-erhai_reset_cause_format(char *buf, size_t len)
+zhiyu_reset_cause_format(char *buf, size_t len)
 {
-	const uint8_t last = erhai_reset_cause_last & ERHAI_RESET_MASK;
-	int n = erhai_reset_cause_reg == 0 ? snprintf(buf, len, "off (erhai-reset-cause-sdam)") :
-	    snprintf(buf, len, "%s%s (SDAM2 %#x bits 4..7 were 0x%02x; now 0x%02x)", erhai_reset_cause_text(last),
-	    erhai_reset_cause_during(last), erhai_reset_cause_reg, last, os_atomic_load(&erhai_reset_cause_now, relaxed));
+	const uint8_t last = zhiyu_reset_cause_last & ZHIYU_RESET_MASK;
+	int n = zhiyu_reset_cause_reg == 0 ? snprintf(buf, len, "off (zhiyu-reset-cause-sdam)") :
+	    snprintf(buf, len, "%s%s (SDAM2 %#x bits 4..7 were 0x%02x; now 0x%02x)", zhiyu_reset_cause_text(last),
+	    zhiyu_reset_cause_during(last), zhiyu_reset_cause_reg, last, os_atomic_load(&zhiyu_reset_cause_now, relaxed));
 	return n < 0 ? 0 : (size_t)n < len ? (size_t)n : len - 1;
 }
 
 static void
-erhai_reset_cause_init(void)
+zhiyu_reset_cause_init(void)
 {
 	uint32_t reg = 0;
-	if (!PE_parse_boot_argn("erhai-reset-cause-sdam", &reg, sizeof(reg)) || reg == 0 || ml_psci_conduit != ML_PSCI_CONDUIT_SMC) {
+	if (!PE_parse_boot_argn("zhiyu-reset-cause-sdam", &reg, sizeof(reg)) || reg == 0 || ml_psci_conduit != ML_PSCI_CONDUIT_SMC) {
 		return;
 	}
 	uint8_t last = 0;
 	int err = reg < 0x40 || reg > 0xbf ? -1 : sm8750_sdam_read8(SDAM_PPID, (uint8_t)reg, &last);   /* maps the channel too */
 	if (err != 0) {
-		printf("erhai-reset-cause: SDAM2 %#x does not read (%d): off\n", reg, err);
+		printf("zhiyu-reset-cause: SDAM2 %#x does not read (%d): off\n", reg, err);
 		return;
 	}
-	erhai_reset_cause_last = last;
-	erhai_reset_cause_reg = (uint8_t)reg;
-	if ((last & ERHAI_RESET_MASK) != ERHAI_RESET_NONE) {
-		err = sm8750_sdam_update8(SDAM_PPID, (uint8_t)reg, ERHAI_RESET_MASK, ERHAI_RESET_NONE);
+	zhiyu_reset_cause_last = last;
+	zhiyu_reset_cause_reg = (uint8_t)reg;
+	if ((last & ZHIYU_RESET_MASK) != ZHIYU_RESET_NONE) {
+		err = sm8750_sdam_update8(SDAM_PPID, (uint8_t)reg, ZHIYU_RESET_MASK, ZHIYU_RESET_NONE);
 	}
 	if (err != 0) {
-		os_atomic_store(&erhai_reset_cause_now, (uint8_t)(last & ERHAI_RESET_MASK), relaxed);
+		os_atomic_store(&zhiyu_reset_cause_now, (uint8_t)(last & ZHIYU_RESET_MASK), relaxed);
 	}
-	last &= ERHAI_RESET_MASK;
-	printf("erhai-reset-cause: the last session ended with %s%s (SDAM2 %#x bits 4..7 = 0x%02x)%s\n", erhai_reset_cause_text(last),
-	    erhai_reset_cause_during(last), reg, last, err == 0 ? "" : ": the cause did not clear");
+	last &= ZHIYU_RESET_MASK;
+	printf("zhiyu-reset-cause: the last session ended with %s%s (SDAM2 %#x bits 4..7 = 0x%02x)%s\n", zhiyu_reset_cause_text(last),
+	    zhiyu_reset_cause_during(last), reg, last, err == 0 ? "" : ": the cause did not clear");
 }
-STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, erhai_reset_cause_init);
+STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, zhiyu_reset_cause_init);
 
 /*
- * The panic string kept across the reset (erhai_panic_record.h) at erhai-panic-record=<physical address> (board.toml [reset]:
+ * The panic string kept across the reset (zhiyu_panic_record.h) at zhiyu-panic-record=<physical address> (board.toml [reset]:
  * in Linux's ramoops dmesg zone 1, past the header Linux rewrites; absent or 0: off). The boot votes the copies into
- * machdep.sm8750_last_panic, measures what the reset kept into machdep.erhai_panic_area, and clears them; the panic flow writes
- * them first thing (kern/debug.c, erhai_panic_record_write), plain stores into memory mapped at boot, so nothing there can wait on
+ * machdep.sm8750_last_panic, measures what the reset kept into machdep.zhiyu_panic_area, and clears them; the panic flow writes
+ * them first thing (kern/debug.c, zhiyu_panic_record_write), plain stores into memory mapped at boot, so nothing there can wait on
  * a lock or a mapping.
  */
 extern int vsnprintf(char *, size_t, const char *, va_list);   /* osfmk/kern/printf.c, as kern/debug.c declares it */
-static volatile uint8_t *erhai_panic_area;
-static struct erhai_panic_record erhai_panic_last;
-static uint32_t erhai_panic_last_undecided;
-static int erhai_panic_last_state;              /* 0 no record, 1 intact, 2 the vote left the CRC wrong */
-static struct erhai_panic_retention erhai_panic_kept;
-static bool erhai_panic_written, erhai_panic_console_saved;
-static uint64_t erhai_panic_console_mark = UINT64_MAX;
+static volatile uint8_t *zhiyu_panic_area;
+static struct zhiyu_panic_record zhiyu_panic_last;
+static uint32_t zhiyu_panic_last_undecided;
+static int zhiyu_panic_last_state;              /* 0 no record, 1 intact, 2 the vote left the CRC wrong */
+static struct zhiyu_panic_retention zhiyu_panic_kept;
+static bool zhiyu_panic_written, zhiyu_panic_console_saved;
+static uint64_t zhiyu_panic_console_mark = UINT64_MAX;
 /* The previous boot's console copy as voted, and at a panic the scratch for this boot's */
-static char erhai_panic_console_text[ERHAI_PANIC_CONSOLE_BYTES - 8 + 1];
-static uint32_t erhai_panic_console_len, erhai_panic_console_odd, erhai_panic_console_undecided;
+static char zhiyu_panic_console_text[ZHIYU_PANIC_CONSOLE_BYTES - 8 + 1];
+static uint32_t zhiyu_panic_console_len, zhiyu_panic_console_odd, zhiyu_panic_console_undecided;
 
 void
-erhai_panic_record_write(unsigned long caller, const char *fmt, va_list *args)
+zhiyu_panic_record_write(unsigned long caller, const char *fmt, va_list *args)
 {
-	volatile uint8_t *area = erhai_panic_area;
-	if (area == NULL || fmt == NULL || os_atomic_xchg(&erhai_panic_written, true, relaxed)) {
+	volatile uint8_t *area = zhiyu_panic_area;
+	if (area == NULL || fmt == NULL || os_atomic_xchg(&zhiyu_panic_written, true, relaxed)) {
 		return;   /* off, or a nested panic: the first one's record stays */
 	}
-	erhai_panic_console_mark = console_pstore_mark();
-	char text[ERHAI_PANIC_TEXT];
+	zhiyu_panic_console_mark = console_pstore_mark();
+	char text[ZHIYU_PANIC_TEXT];
 	int n;
 	if (args != NULL) {
 		va_list ap;
@@ -1507,34 +1507,34 @@ erhai_panic_record_write(unsigned long caller, const char *fmt, va_list *args)
 		n = snprintf(text, sizeof(text), "%s", fmt);
 	}
 	const size_t len = n < 0 ? 0 : (size_t)n < sizeof(text) ? (size_t)n : sizeof(text) - 1;
-	struct erhai_panic_record rec;
-	erhai_panic_record_fill(&rec, (uint32_t)cpu_number(), caller, vm_kernel_slide, text, len);
-	erhai_panic_record_store(area, &rec);
+	struct zhiyu_panic_record rec;
+	zhiyu_panic_record_fill(&rec, (uint32_t)cpu_number(), caller, vm_kernel_slide, text, len);
+	zhiyu_panic_record_store(area, &rec);
 	__builtin_arm_dsb(0xf);
 }
 
 /*
- * At the panic's reset (sm8750_pe_halt_restart): the console from ERHAI_PANIC_CONSOLE_BEFORE bytes before the panic began on, the
- * panic log and its backtrace among it, ERHAI_PANIC_CONSOLE_COPIES times after the canary. Plain reads of the pstore ring and
+ * At the panic's reset (sm8750_pe_halt_restart): the console from ZHIYU_PANIC_CONSOLE_BEFORE bytes before the panic began on, the
+ * panic log and its backtrace among it, ZHIYU_PANIC_CONSOLE_COPIES times after the canary. Plain reads of the pstore ring and
  * stores into memory mapped at boot.
  */
 static void
-erhai_panic_console_save(void)
+zhiyu_panic_console_save(void)
 {
-	volatile uint8_t *area = erhai_panic_area;
-	if (area == NULL || os_atomic_xchg(&erhai_panic_console_saved, true, relaxed)) {
+	volatile uint8_t *area = zhiyu_panic_area;
+	if (area == NULL || os_atomic_xchg(&zhiyu_panic_console_saved, true, relaxed)) {
 		return;
 	}
-	uint8_t *data = (uint8_t *)erhai_panic_console_text;
-	const uint32_t head[2] = {ERHAI_PANIC_CONSOLE_MAGIC, console_pstore_copy_since((volatile uint8_t *)data,
-		                          ERHAI_PANIC_CONSOLE_BYTES - 8, erhai_panic_console_mark, ERHAI_PANIC_CONSOLE_BEFORE)};
-	for (unsigned c = 0; c < ERHAI_PANIC_CONSOLE_COPIES; c++) {
-		volatile uint8_t *copy = area + ERHAI_PANIC_CONSOLE_AT + c * ERHAI_PANIC_CONSOLE_BYTES;
+	uint8_t *data = (uint8_t *)zhiyu_panic_console_text;
+	const uint32_t head[2] = {ZHIYU_PANIC_CONSOLE_MAGIC, console_pstore_copy_since((volatile uint8_t *)data,
+		                          ZHIYU_PANIC_CONSOLE_BYTES - 8, zhiyu_panic_console_mark, ZHIYU_PANIC_CONSOLE_BEFORE)};
+	for (unsigned c = 0; c < ZHIYU_PANIC_CONSOLE_COPIES; c++) {
+		volatile uint8_t *copy = area + ZHIYU_PANIC_CONSOLE_AT + c * ZHIYU_PANIC_CONSOLE_BYTES;
 		for (size_t i = 0; i < sizeof(head); i++) {
-			copy[i] = erhai_panic_encode(c, ((const uint8_t *)head)[i]);
+			copy[i] = zhiyu_panic_encode(c, ((const uint8_t *)head)[i]);
 		}
 		for (uint32_t i = 0; i < head[1]; i++) {
-			copy[8 + i] = erhai_panic_encode(c, data[i]);
+			copy[8 + i] = zhiyu_panic_encode(c, data[i]);
 		}
 	}
 	__builtin_arm_dsb(0xf);
@@ -1543,34 +1543,34 @@ erhai_panic_console_save(void)
 /* A reset of the boot guard's own: the console from MARK on, as a panic's reset keeps it, for the next boot's
  * machdep.sm8750_last_console (the boot chain rewrites the pstore ring). */
 static void
-erhai_reset_console_keep(uint64_t mark)
+zhiyu_reset_console_keep(uint64_t mark)
 {
-	if (os_atomic_load(&erhai_panic_written, relaxed)) {
+	if (os_atomic_load(&zhiyu_panic_written, relaxed)) {
 		return;   /* a panic's console is kept instead */
 	}
-	erhai_panic_console_mark = mark;
-	erhai_panic_console_save();
+	zhiyu_panic_console_mark = mark;
+	zhiyu_panic_console_save();
 }
 
 const char *
-erhai_panic_console(uint32_t *len)
+zhiyu_panic_console(uint32_t *len)
 {
-	*len = erhai_panic_console_len;
-	return erhai_panic_console_text;
+	*len = zhiyu_panic_console_len;
+	return zhiyu_panic_console_text;
 }
 
 size_t
-erhai_panic_record_format(char *buf, size_t len)
+zhiyu_panic_record_format(char *buf, size_t len)
 {
-	const struct erhai_panic_record *r = &erhai_panic_last;
+	const struct zhiyu_panic_record *r = &zhiyu_panic_last;
 	int n;
-	if (erhai_panic_area == NULL) {
-		n = snprintf(buf, len, "off (erhai-panic-record)");
-	} else if (erhai_panic_last_state == 0) {
+	if (zhiyu_panic_area == NULL) {
+		n = snprintf(buf, len, "off (zhiyu-panic-record)");
+	} else if (zhiyu_panic_last_state == 0) {
 		n = snprintf(buf, len, "none: the previous boot left no panic record");
 	} else {
 		n = snprintf(buf, len, "%s, %u bits undecided: cpu %u caller %#llx (%#llx in the kernel file): %s",
-		    erhai_panic_last_state == 1 ? "intact" : "damaged (the CRC does not match after the vote)", erhai_panic_last_undecided,
+		    zhiyu_panic_last_state == 1 ? "intact" : "damaged (the CRC does not match after the vote)", zhiyu_panic_last_undecided,
 		    r->cpu, r->caller, r->caller - r->slide, r->text);
 	}
 	return n < 0 ? 0 : (size_t)n < len ? (size_t)n : len - 1;
@@ -1579,73 +1579,73 @@ erhai_panic_record_format(char *buf, size_t len)
 /* What the reset kept of the area: the canary, and the 1 bits in the plain and the complemented record copies, whose cleared state
  * is all 0 and all 1 (a written record leaves thousands of 1 bits in the plain copies), and the console copy's vote. */
 size_t
-erhai_panic_area_format(char *buf, size_t len)
+zhiyu_panic_area_format(char *buf, size_t len)
 {
-	const struct erhai_panic_retention *k = &erhai_panic_kept;
-	int n = erhai_panic_area == NULL ? snprintf(buf, len, "off (erhai-panic-record)") :
+	const struct zhiyu_panic_retention *k = &zhiyu_panic_kept;
+	int n = zhiyu_panic_area == NULL ? snprintf(buf, len, "off (zhiyu-panic-record)") :
 	    snprintf(buf, len, "canary: %u of %u 1 bits kept, %u of %u 0 bits read 1; record copies: %u of %u bits read 1 in the plain "
 	    "ones, %u of %u in the complemented ones; console: %u bytes, %u bits undecided", k->ones_kept, k->ones, k->zeros_set, k->zeros,
-	    k->plain_ones, k->copy_bits, k->complement_ones, k->copy_bits, erhai_panic_console_len, erhai_panic_console_undecided);
+	    k->plain_ones, k->copy_bits, k->complement_ones, k->copy_bits, zhiyu_panic_console_len, zhiyu_panic_console_undecided);
 	return n < 0 ? 0 : (size_t)n < len ? (size_t)n : len - 1;
 }
 
 static void
-erhai_panic_record_init(void)
+zhiyu_panic_record_init(void)
 {
 	uint64_t base = 0;
-	if (!PE_parse_boot_argn("erhai-panic-record", &base, sizeof(base)) || base == 0 || ml_psci_conduit != ML_PSCI_CONDUIT_SMC) {
+	if (!PE_parse_boot_argn("zhiyu-panic-record", &base, sizeof(base)) || base == 0 || ml_psci_conduit != ML_PSCI_CONDUIT_SMC) {
 		return;
 	}
 	const vm_offset_t offset = base & PAGE_MASK;
-	const vm_offset_t va = ml_io_map(base - offset, round_page(ERHAI_PANIC_AREA + offset));
+	const vm_offset_t va = ml_io_map(base - offset, round_page(ZHIYU_PANIC_AREA + offset));
 	if (va == 0) {
-		printf("erhai-panic-record: %#llx does not map: off\n", base);
+		printf("zhiyu-panic-record: %#llx does not map: off\n", base);
 		return;
 	}
 	volatile uint8_t *area = (volatile uint8_t *)(va + offset);
-	erhai_panic_retention(area, &erhai_panic_kept);
-	const bool intact = erhai_panic_record_vote(area, &erhai_panic_last, &erhai_panic_last_undecided);
-	erhai_panic_last_state = intact ? 1 : erhai_panic_last.magic == ERHAI_PANIC_MAGIC ? 2 : 0;
+	zhiyu_panic_retention(area, &zhiyu_panic_kept);
+	const bool intact = zhiyu_panic_record_vote(area, &zhiyu_panic_last, &zhiyu_panic_last_undecided);
+	zhiyu_panic_last_state = intact ? 1 : zhiyu_panic_last.magic == ZHIYU_PANIC_MAGIC ? 2 : 0;
 	/* The console copies: voted, cut to their length, bytes that are not text read '?' */
-	uint32_t head[2];   /* struct erhai_panic_console's magic and len: the data goes straight to the static text */
-	(void)erhai_panic_vote(area + ERHAI_PANIC_CONSOLE_AT, ERHAI_PANIC_CONSOLE_BYTES, ERHAI_PANIC_CONSOLE_COPIES, sizeof(head),
+	uint32_t head[2];   /* struct zhiyu_panic_console's magic and len: the data goes straight to the static text */
+	(void)zhiyu_panic_vote(area + ZHIYU_PANIC_CONSOLE_AT, ZHIYU_PANIC_CONSOLE_BYTES, ZHIYU_PANIC_CONSOLE_COPIES, sizeof(head),
 	    (uint8_t *)head);
-	if (head[0] == ERHAI_PANIC_CONSOLE_MAGIC) {
-		const uint32_t n = head[1] < ERHAI_PANIC_CONSOLE_BYTES - 8 ? head[1] : ERHAI_PANIC_CONSOLE_BYTES - 8;
-		erhai_panic_console_undecided = erhai_panic_vote(area + ERHAI_PANIC_CONSOLE_AT + 8, ERHAI_PANIC_CONSOLE_BYTES,
-		    ERHAI_PANIC_CONSOLE_COPIES, n, (uint8_t *)erhai_panic_console_text);
+	if (head[0] == ZHIYU_PANIC_CONSOLE_MAGIC) {
+		const uint32_t n = head[1] < ZHIYU_PANIC_CONSOLE_BYTES - 8 ? head[1] : ZHIYU_PANIC_CONSOLE_BYTES - 8;
+		zhiyu_panic_console_undecided = zhiyu_panic_vote(area + ZHIYU_PANIC_CONSOLE_AT + 8, ZHIYU_PANIC_CONSOLE_BYTES,
+		    ZHIYU_PANIC_CONSOLE_COPIES, n, (uint8_t *)zhiyu_panic_console_text);
 		for (uint32_t i = 0; i < n; i++) {
-			const char ch = erhai_panic_console_text[i];
+			const char ch = zhiyu_panic_console_text[i];
 			if (!((ch >= 0x20 && ch <= 0x7e) || ch == '\n' || ch == '\t' || ch == '\r')) {
-				erhai_panic_console_text[i] = '?';
-				erhai_panic_console_odd++;
+				zhiyu_panic_console_text[i] = '?';
+				zhiyu_panic_console_odd++;
 			}
 		}
-		erhai_panic_console_len = n;
+		zhiyu_panic_console_len = n;
 	}
-	erhai_panic_console_text[erhai_panic_console_len] = 0;
+	zhiyu_panic_console_text[zhiyu_panic_console_len] = 0;
 	/* Cleared: a record of zeros, the canary, and console copies of zeros (each in its copy's encoding) */
-	const struct erhai_panic_record zero = {0};
-	erhai_panic_record_store(area, &zero);
-	for (uint32_t i = 0; i < ERHAI_PANIC_CANARY_BYTES; i++) {
-		area[ERHAI_PANIC_CANARY_AT + i] = i < ERHAI_PANIC_CANARY_BYTES / 2 ? 0xff : 0x00;
+	const struct zhiyu_panic_record zero = {0};
+	zhiyu_panic_record_store(area, &zero);
+	for (uint32_t i = 0; i < ZHIYU_PANIC_CANARY_BYTES; i++) {
+		area[ZHIYU_PANIC_CANARY_AT + i] = i < ZHIYU_PANIC_CANARY_BYTES / 2 ? 0xff : 0x00;
 	}
-	for (unsigned c = 0; c < ERHAI_PANIC_CONSOLE_COPIES; c++) {
-		for (uint32_t i = 0; i < ERHAI_PANIC_CONSOLE_BYTES; i++) {
-			area[ERHAI_PANIC_CONSOLE_AT + c * ERHAI_PANIC_CONSOLE_BYTES + i] = erhai_panic_encode(c, 0);
+	for (unsigned c = 0; c < ZHIYU_PANIC_CONSOLE_COPIES; c++) {
+		for (uint32_t i = 0; i < ZHIYU_PANIC_CONSOLE_BYTES; i++) {
+			area[ZHIYU_PANIC_CONSOLE_AT + c * ZHIYU_PANIC_CONSOLE_BYTES + i] = zhiyu_panic_encode(c, 0);
 		}
 	}
 	__builtin_arm_dsb(0xf);
-	erhai_panic_area = area;
+	zhiyu_panic_area = area;
 	char line[400];
-	erhai_panic_record_format(line, sizeof(line));
-	printf("erhai-panic-record: the previous boot's panic: %s\n", line);
-	erhai_panic_area_format(line, sizeof(line));
-	printf("erhai-panic-record: what the reset kept: %s\n", line);
-	printf("erhai-panic-record: the console before its reset: %u bytes, %u of them not text (machdep.sm8750_last_console)\n",
-	    erhai_panic_console_len, erhai_panic_console_odd);
+	zhiyu_panic_record_format(line, sizeof(line));
+	printf("zhiyu-panic-record: the previous boot's panic: %s\n", line);
+	zhiyu_panic_area_format(line, sizeof(line));
+	printf("zhiyu-panic-record: what the reset kept: %s\n", line);
+	printf("zhiyu-panic-record: the console before its reset: %u bytes, %u of them not text (machdep.sm8750_last_console)\n",
+	    zhiyu_panic_console_len, zhiyu_panic_console_odd);
 }
-STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, erhai_panic_record_init);
+STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, zhiyu_panic_record_init);
 
 static int
 sm8750_set_restart_reason(uint8_t reason, const char *who)
@@ -1678,46 +1678,46 @@ sm8750_set_restart_reason(uint8_t reason, const char *who)
 }
 
 static void
-erhai_reset_init(void)
+zhiyu_reset_init(void)
 {
 	uint32_t secs = 0;
-	if (!PE_parse_boot_argn("erhai-reset-after", &secs, sizeof(secs)) || secs == 0 || ml_psci_conduit != ML_PSCI_CONDUIT_SMC) {
+	if (!PE_parse_boot_argn("zhiyu-reset-after", &secs, sizeof(secs)) || secs == 0 || ml_psci_conduit != ML_PSCI_CONDUIT_SMC) {
 		return;
 	}
-	erhai_reset_after_ns = (uint64_t)secs * NSEC_PER_SEC;
+	zhiyu_reset_after_ns = (uint64_t)secs * NSEC_PER_SEC;
 	char to[16] = "";
-	if (PE_parse_boot_argn("erhai-reset-to", to, sizeof(to)) && strcmp(to, "bootloader") == 0) {
-		int err = sm8750_set_restart_reason(2, "erhai-reset-to");
+	if (PE_parse_boot_argn("zhiyu-reset-to", to, sizeof(to)) && strcmp(to, "bootloader") == 0) {
+		int err = sm8750_set_restart_reason(2, "zhiyu-reset-to");
 		if (err != 0) {
-			printf("erhai-reset-to: SDAM write failed (%d); resets return to the installed OS\n", err);
+			printf("zhiyu-reset-to: SDAM write failed (%d); resets return to the installed OS\n", err);
 		}
 	}
 	bool wdt = sm8750_watchdog_hold(SM8750_WDT_RESET_AFTER);
-	printf("erhai-reset-after: reset at %u s, Gunyah watchdog %s\n", secs, wdt ? "armed (32 s bite)" : "not available");
-	erhai_reset_call = thread_call_allocate_with_options(erhai_reset_tick, NULL, THREAD_CALL_PRIORITY_KERNEL_HIGH, THREAD_CALL_OPTIONS_ONCE);
-	erhai_reset_tick(NULL, NULL);
+	printf("zhiyu-reset-after: reset at %u s, Gunyah watchdog %s\n", secs, wdt ? "armed (32 s bite)" : "not available");
+	zhiyu_reset_call = thread_call_allocate_with_options(zhiyu_reset_tick, NULL, THREAD_CALL_PRIORITY_KERNEL_HIGH, THREAD_CALL_OPTIONS_ONCE);
+	zhiyu_reset_tick(NULL, NULL);
 }
-STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, erhai_reset_init);
+STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, zhiyu_reset_init);
 
 /*
  * k27 0063: erhai-boot-guard=SECS, the installed system's way back from a hang (UniXNU-piano docs/boot-guard.md). Booted from the
- * ESP (no erhai-reset-after) nothing armed the watchdog, so a hang in the boot (a stall in the GPU bring-up, say) stayed until
+ * ESP (no zhiyu-reset-after) nothing armed the watchdog, so a hang in the boot (a stall in the GPU bring-up, say) stayed until
  * power + volume-down. With the argument:
  *   - at EARLY_BOOT the PMIC restart reason becomes bootloader (2, 0057's SDAM byte) and the guard holds the watchdog (32 s
  *     bite), pinged every 10 s by a thread call. Each tick also sends every other running CPU a nop IPI and checks that its
- *     interrupt count moved since the tick before (erhai-boot-guard-cpus=0 skips this): a CPU that took none across two ticks
+ *     interrupt count moved since the tick before (zhiyu-boot-guard-cpus=0 skips this): a CPU that took none across two ticks
  *     (masked, or stalled on the bus) ends the pings and the guard resets through PSCI. So a whole-system hang (no tick), a stuck
  *     CPU or a panic restart lands in ABL fastboot, where the Mac takes over;
- *   - at SECS of uptime the health decision: healthy when the exec of erhai-boot-guard-exec (launchd unless given; "none": the
+ *   - at SECS of uptime the health decision: healthy when the exec of zhiyu-boot-guard-exec (launchd unless given; "none": the
  *     uptime alone) has been seen by then. It runs in the pinging thread call, so it also says that this still runs. Healthy:
  *     the restart reason goes back to normal (0) and the pings and CPU checks go on, so a later hang restarts the installed
  *     system. Not healthy: a PSCI reset into ABL fastboot (a boot that never reached userland does not sit there);
- *   - with erhai-reset-after (0056) the guard stays off: that run owns the watchdog and the reason. erhai-reset-to=bootloader
+ *   - with zhiyu-reset-after (0056) the guard stays off: that run owns the watchdog and the reason. zhiyu-reset-to=bootloader
  *     without it: the guard runs and keeps the reason at bootloader when healthy;
- *   - erhai-reset-to=normal selects the installed OS even before the health decision,
+ *   - zhiyu-reset-to=normal selects the installed OS even before the health decision,
  *     for platforms with a one-time boot selector that consumes its request first;
- *   - tests: erhai-boot-guard-ping=0 arms and never pings (the bite about 32 s later must land in ABL fastboot);
- *     erhai-boot-guard-test=hang-at=N masks interrupts on every CPU at N s of uptime (before SECS: ABL fastboot; after: the
+ *   - tests: zhiyu-boot-guard-ping=0 arms and never pings (the bite about 32 s later must land in ABL fastboot);
+ *     zhiyu-boot-guard-test=hang-at=N masks interrupts on every CPU at N s of uptime (before SECS: ABL fastboot; after: the
  *     installed system).
  * The decisions are sm8750_guard_policy.h (UniXNU-piano tooling/k27/sm8750-guard, host-tested); machdep.erhai_boot_guard shows the
  * state. While 0062's suspend freezes the thread calls, its loop pings the watchdog.
@@ -1755,7 +1755,7 @@ sm8750_guard_uptime_ns(void)
  * its entry, before its 30 s timer) or Sm8750Dwc3's console reset (machdep.sm8750_restart_started=1, before it writes its own restart
  * reason). From then on the boot guard never writes the restart reason again: on 2026-11-14 a "reset fastboot" at 170 s of an
  * installed boot set bootloader, the restart hung for its 30 s, the guard's health decision at 180 s set normal during the hang and
- * the panic restart booted the installed system instead of ABL fastboot. The word and its order are erhai_halt_policy.h's
+ * the panic restart booted the installed system instead of ABL fastboot. The word and its order are zhiyu_halt_policy.h's
  * (host-tested, tooling/k27/test-erhai-halt.sh); STARTED is never cleared in a boot.
  */
 static uint32_t sm8750_restart_word;
@@ -1770,7 +1770,7 @@ sm8750_restart_begin(const char *who, int wait)
 		sm8750_restart_ns = sm8750_guard_uptime_ns();
 		sm8750_restart_who = who;
 		if (sm8750_guard_state == SM8750_GUARD_ARMED) {
-			printf("erhai-boot-guard: a restart began at %llu ms (%s): the health decision will leave the restart reason alone\n",
+			printf("zhiyu-boot-guard: a restart began at %llu ms (%s): the health decision will leave the restart reason alone\n",
 			    sm8750_restart_ns / NSEC_PER_MSEC, who);
 		}
 	}
@@ -1787,18 +1787,18 @@ sm8750_restart_started(void)
 }
 
 /*
- * k27 0069: erhai-psci-halt (default 1; 0: off, the course before). ArmDTPlatform, the platform expert here, has no haltRestart of
+ * k27 0069: zhiyu-psci-halt (default 1; 0: off, the course before). ArmDTPlatform, the platform expert here, has no haltRestart of
  * its own and nothing sets PE_halt_restart (AppleARMPlatform's expert, which does, is not in the KC), so IOPlatformExpert::haltRestart
  * answered -1 for every type: Sm8750Dwc3's console reset (PEHaltRestart(kPERestartCPU) from its thread) returned and the 30 s halt
  * timer panicked ("Halt/Restart Timed Out"): 30 s and a panic report per reset; shutdown -r / -h reached halt_all_cpus' own PSCI call
  * only once PEHaltRestart had returned. With it PE_halt_restart is set at EARLY_BOOT, natively (the SMC conduit) and only when
  * nothing set it: kPERestartCPU is PSCI SYSTEM_RESET, kPEHaltCPU PSCI SYSTEM_OFF, through the conduit of sm8750_psci_reset (the
- * resets of erhai-reset-after and of the guard). The PMIC restart reason is not touched: the one in place (the guard's,
- * erhai-reset-to's, Sm8750Dwc3's) decides where ABL goes. Every other type answers -1 as before (erhai_halt_policy.h); a panic
- * restart's halt_all_cpus(TRUE) gets the same SYSTEM_RESET here. machdep.erhai_psci_halt switches it at run time (0 off, 1 on).
+ * resets of zhiyu-reset-after and of the guard). The PMIC restart reason is not touched: the one in place (the guard's,
+ * zhiyu-reset-to's, Sm8750Dwc3's) decides where ABL goes. Every other type answers -1 as before (zhiyu_halt_policy.h); a panic
+ * restart's halt_all_cpus(TRUE) gets the same SYSTEM_RESET here. machdep.zhiyu_psci_halt switches it at run time (0 off, 1 on).
  */
-TUNABLE(uint32_t, erhai_psci_halt_arg, "erhai-psci-halt", 1);
-static uint32_t erhai_psci_halt_on;
+TUNABLE(uint32_t, zhiyu_psci_halt_arg, "zhiyu-psci-halt", 1);
+static uint32_t zhiyu_psci_halt_on;
 
 static int32_t
 sm8750_psci_call(uint32_t fn)
@@ -1815,54 +1815,54 @@ sm8750_psci_call(uint32_t fn)
 static int
 sm8750_pe_halt_restart(unsigned int type)
 {
-	const uint32_t fn = erhai_halt_psci_function(type, os_atomic_load(&erhai_psci_halt_on, relaxed) != 0);
+	const uint32_t fn = zhiyu_halt_psci_function(type, os_atomic_load(&zhiyu_psci_halt_on, relaxed) != 0);
 	if (fn == 0) {
 		return -1;
 	}
 	const char *name = fn == SM8750_PSCI_SYSTEM_RESET ? "SYSTEM_RESET" : "SYSTEM_OFF";
-	erhai_reset_cause_set(panic_active() ? ERHAI_RESET_PANIC : fn == SM8750_PSCI_SYSTEM_RESET ? ERHAI_RESET_RESTART :
-	    ERHAI_RESET_POWER_OFF);
+	zhiyu_reset_cause_set(panic_active() ? ZHIYU_RESET_PANIC : fn == SM8750_PSCI_SYSTEM_RESET ? ZHIYU_RESET_RESTART :
+	    ZHIYU_RESET_POWER_OFF);
 	if (panic_active()) {
-		erhai_panic_console_save();   /* the panic log is in the console by now */
+		zhiyu_panic_console_save();   /* the panic log is in the console by now */
 	}
 	sm8750_restart_begin("PE_halt_restart", 0);
-	printf("erhai-psci-halt: PE_halt_restart(%u) at %llu ms: PSCI %s (0x%x) through %s, the restart reason as it is\n", type,
+	printf("zhiyu-psci-halt: PE_halt_restart(%u) at %llu ms: PSCI %s (0x%x) through %s, the restart reason as it is\n", type,
 	    sm8750_guard_uptime_ns() / NSEC_PER_MSEC, name, fn, ml_psci_conduit == ML_PSCI_CONDUIT_SMC ? "smc" : "hvc");
 	__builtin_arm_dsb(0xf);
 	const int32_t ret = sm8750_psci_call(fn);
-	printf("erhai-psci-halt: PSCI %s returned %d\n", name, ret);
+	printf("zhiyu-psci-halt: PSCI %s returned %d\n", name, ret);
 	return ret != 0 ? ret : -1;
 }
 
 static void
-erhai_psci_halt_init(void)
+zhiyu_psci_halt_init(void)
 {
 	if (ml_psci_conduit != ML_PSCI_CONDUIT_SMC) {
 		return;   /* a VM: halt_all_cpus' hvc ends it, as before */
 	}
-	if (erhai_psci_halt_arg == 0) {
-		printf("erhai-psci-halt=0: off: PE_halt_restart stays unset, a restart takes the 30 s halt timeout as before\n");
+	if (zhiyu_psci_halt_arg == 0) {
+		printf("zhiyu-psci-halt=0: off: PE_halt_restart stays unset, a restart takes the 30 s halt timeout as before\n");
 		return;
 	}
 	if (PE_halt_restart != NULL) {
-		printf("erhai-psci-halt: PE_halt_restart is set already: left alone\n");
+		printf("zhiyu-psci-halt: PE_halt_restart is set already: left alone\n");
 		return;
 	}
-	os_atomic_store(&erhai_psci_halt_on, 1u, relaxed);
+	os_atomic_store(&zhiyu_psci_halt_on, 1u, relaxed);
 	PE_halt_restart = sm8750_pe_halt_restart;
-	printf("erhai-psci-halt: on: a restart is PSCI SYSTEM_RESET, a power-off PSCI SYSTEM_OFF, through smc (erhai-psci-halt=0: off)\n");
+	printf("zhiyu-psci-halt: on: a restart is PSCI SYSTEM_RESET, a power-off PSCI SYSTEM_OFF, through smc (zhiyu-psci-halt=0: off)\n");
 }
-STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, erhai_psci_halt_init);
+STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, zhiyu_psci_halt_init);
 
 int
-erhai_psci_halt_get(void)
+zhiyu_psci_halt_get(void)
 {
-	return PE_halt_restart == sm8750_pe_halt_restart && os_atomic_load(&erhai_psci_halt_on, relaxed) != 0 ? 1 : 0;
+	return PE_halt_restart == sm8750_pe_halt_restart && os_atomic_load(&zhiyu_psci_halt_on, relaxed) != 0 ? 1 : 0;
 }
 
-/* machdep.erhai_psci_halt=ON: 0 done, -1 not 0/1, -2 not native, -3 PE_halt_restart is someone else's */
+/* machdep.zhiyu_psci_halt=ON: 0 done, -1 not 0/1, -2 not native, -3 PE_halt_restart is someone else's */
 int
-erhai_psci_halt_set(int on)
+zhiyu_psci_halt_set(int on)
 {
 	if (on != 0 && on != 1) {
 		return -1;
@@ -1873,17 +1873,17 @@ erhai_psci_halt_set(int on)
 	if (PE_halt_restart != NULL && PE_halt_restart != sm8750_pe_halt_restart) {
 		return -3;
 	}
-	os_atomic_store(&erhai_psci_halt_on, on ? 1u : 0u, relaxed);
+	os_atomic_store(&zhiyu_psci_halt_on, on ? 1u : 0u, relaxed);
 	if (on && PE_halt_restart == NULL) {
 		PE_halt_restart = sm8750_pe_halt_restart;
 	}
-	printf("erhai-psci-halt: machdep.erhai_psci_halt=%d: %s\n", on, on ? "on" : "off, a restart takes the 30 s halt timeout as before");
+	printf("zhiyu-psci-halt: machdep.zhiyu_psci_halt=%d: %s\n", on, on ? "on" : "off, a restart takes the 30 s halt timeout as before");
 	return 0;
 }
 
 /* kern_exec, every image activation: the milestone is the first exec whose p_comm is its name. */
 void
-erhai_boot_guard_exec(const char *comm)
+zhiyu_boot_guard_exec(const char *comm)
 {
 	if (!sm8750_guard_need_exec || os_atomic_load(&sm8750_guard_milestone_ns, relaxed) != 0 ||
 	    !sm8750_guard_comm_is(comm, sm8750_guard_exec_name)) {
@@ -1891,12 +1891,12 @@ erhai_boot_guard_exec(const char *comm)
 	}
 	uint64_t now = sm8750_guard_uptime_ns();
 	if (os_atomic_cmpxchg(&sm8750_guard_milestone_ns, 0ULL, now != 0 ? now : 1, relaxed)) {
-		printf("erhai-boot-guard: exec of %s at %llu s (the milestone)\n", sm8750_guard_exec_name, now / NSEC_PER_SEC);
+		printf("zhiyu-boot-guard: exec of %s at %llu s (the milestone)\n", sm8750_guard_exec_name, now / NSEC_PER_SEC);
 	}
 }
 
 size_t
-erhai_boot_guard_format(char *buf, size_t len)
+zhiyu_boot_guard_format(char *buf, size_t len)
 {
 	struct sm8750_guard_view v = {
 		.state = sm8750_guard_state, .secs = sm8750_guard_secs, .reset_after = sm8750_guard_reset_after,
@@ -1918,8 +1918,8 @@ static void
 sm8750_guard_log(void)
 {
 	char line[384];
-	(void)erhai_boot_guard_format(line, sizeof(line));
-	printf("erhai-boot-guard: %s", line);
+	(void)zhiyu_boot_guard_format(line, sizeof(line));
+	printf("zhiyu-boot-guard: %s", line);
 }
 
 /* Every other running CPU took an interrupt since the last tick (each gets a nop IPI per tick): -1, else the first one stuck. */
@@ -1950,20 +1950,20 @@ sm8750_guard_healthy(uint64_t now)
 	sm8750_guard_decided_ns = now;
 	sm8750_guard_state = SM8750_GUARD_HEALTHY;
 	if (sm8750_guard_keep_reason) {
-		printf("erhai-boot-guard: healthy after %u s, restart reason stays bootloader (erhai-reset-to)\n", sm8750_guard_secs);
+		printf("zhiyu-boot-guard: healthy after %u s, restart reason stays bootloader (zhiyu-reset-to)\n", sm8750_guard_secs);
 	} else if (!sm8750_restart_guard_enter(&sm8750_restart_word)) {
 		/* k27 0069: a restart has begun; its reason (bootloader for "reset fastboot") must survive until the reset */
-		printf("erhai-boot-guard: healthy after %u s, but a restart began at %llu ms (%s): the restart reason is left as it is\n",
+		printf("zhiyu-boot-guard: healthy after %u s, but a restart began at %llu ms (%s): the restart reason is left as it is\n",
 		    sm8750_guard_secs, sm8750_restart_ns / NSEC_PER_MSEC, sm8750_restart_who);
 	} else {
-		int err = sm8750_set_restart_reason(0, "erhai-boot-guard");
+		int err = sm8750_set_restart_reason(0, "zhiyu-boot-guard");
 		sm8750_restart_guard_leave(&sm8750_restart_word);
 		sm8750_guard_reason_err = err;
 		if (err == 0) {
 			sm8750_guard_reason = 0;
-			printf("erhai-boot-guard: healthy after %u s, restart reason normal\n", sm8750_guard_secs);
+			printf("zhiyu-boot-guard: healthy after %u s, restart reason normal\n", sm8750_guard_secs);
 		} else {
-			printf("erhai-boot-guard: healthy after %u s, but the restart reason write failed (%d): it stays %s\n",
+			printf("zhiyu-boot-guard: healthy after %u s, but the restart reason write failed (%d): it stays %s\n",
 			    sm8750_guard_secs, err, sm8750_guard_reason_name(sm8750_guard_reason));
 		}
 	}
@@ -1973,13 +1973,13 @@ sm8750_guard_healthy(uint64_t now)
 /*
  * reboot(2) has begun (bsd/kern/kern_shutdown.c reboot_kernel, once system_inshutdown is set): userland is torn down and nobody is
  * left to finish it but the kernel. If the armed boot guard holds bootloader until its health decision, an orderly restart or
- * power-off restores the restart reason to normal (after the milestone exec, never for RB_PANIC or erhai-reset-to=bootloader)
+ * power-off restores the restart reason to normal (after the milestone exec, never for RB_PANIC or zhiyu-reset-to=bootloader)
  * before starting the sm8750-reboot-grace watchdog deadline.
  */
 void
 sm8750_reboot_begin(int halt, int panic)
 {
-	erhai_reset_cause_set(panic ? ERHAI_RESET_PANIC : halt ? ERHAI_RESET_POWER_OFF : ERHAI_RESET_RESTART);
+	zhiyu_reset_cause_set(panic ? ZHIYU_RESET_PANIC : halt ? ZHIYU_RESET_POWER_OFF : ZHIYU_RESET_RESTART);
 	const uint64_t now = sm8750_guard_uptime_ns();
 	const uint64_t milestone = os_atomic_load(&sm8750_guard_milestone_ns, relaxed);
 	const char *why = NULL;
@@ -1994,7 +1994,7 @@ sm8750_reboot_begin(int halt, int panic)
 		break;
 	case SM8750_ORDERLY_NORMAL:
 		if (!sm8750_orderly_claim(&sm8750_restart_word)) {
-			printf("erhai-boot-guard: an orderly %s (reboot(2)) at %llu ms, but a restart began (%s) or a guard write "
+			printf("zhiyu-boot-guard: an orderly %s (reboot(2)) at %llu ms, but a restart began (%s) or a guard write "
 			    "is in flight: the restart reason is left as it is\n",
 			    halt ? "power-off" : "restart", now / NSEC_PER_MSEC, sm8750_restart_who);
 			sm8750_restart_begin("reboot(2)", 0);
@@ -2002,7 +2002,7 @@ sm8750_reboot_begin(int halt, int panic)
 		}
 		sm8750_restart_ns = now;
 		sm8750_restart_who = "reboot(2)";
-		err = sm8750_set_restart_reason(0, "erhai-boot-guard");
+		err = sm8750_set_restart_reason(0, "zhiyu-boot-guard");
 		sm8750_orderly_release(&sm8750_restart_word);
 		sm8750_guard_reason_err = err;
 		if (err == 0) {
@@ -2011,12 +2011,12 @@ sm8750_reboot_begin(int halt, int panic)
 		sm8750_guard_decided_ns = now;
 		sm8750_guard_state = SM8750_GUARD_HEALTHY;
 		if (err == 0) {
-			printf("erhai-boot-guard: an orderly %s (reboot(2)) at %llu ms after the exec of %s: restart reason normal\n",
+			printf("zhiyu-boot-guard: an orderly %s (reboot(2)) at %llu ms after the exec of %s: restart reason normal\n",
 			    halt ? "power-off" : "restart",
 			    milestone != 0 ? (now - milestone) / NSEC_PER_MSEC : now / NSEC_PER_MSEC,
 			    milestone != 0 ? sm8750_guard_exec_name : "nothing (uptime)");
 		} else {
-			printf("erhai-boot-guard: an orderly %s (reboot(2)): the restart reason write failed (%d): it stays %s\n",
+			printf("zhiyu-boot-guard: an orderly %s (reboot(2)): the restart reason write failed (%d): it stays %s\n",
 			    halt ? "power-off" : "restart", err, sm8750_guard_reason_name(sm8750_guard_reason));
 		}
 		break;
@@ -2024,21 +2024,21 @@ sm8750_reboot_begin(int halt, int panic)
 		why = "RB_PANIC";
 		break;
 	case SM8750_ORDERLY_KEEP:
-		why = "erhai-reset-to";
+		why = "zhiyu-reset-to";
 		break;
 	default:
 		why = "no exec of the milestone yet";
 		break;
 	}
 	if (why != NULL) {
-		printf("erhai-boot-guard: an orderly %s (reboot(2)) at %llu ms: %s, the restart reason stays %s\n",
+		printf("zhiyu-boot-guard: an orderly %s (reboot(2)) at %llu ms: %s, the restart reason stays %s\n",
 		    halt ? "power-off" : "restart", now / NSEC_PER_MSEC, why,
 		    sm8750_guard_reason_name(sm8750_guard_reason));
 		sm8750_restart_begin("reboot(2)", 0);
 	}
 	sm8750_reboot_halt = halt != 0;
 	sm8750_reboot_ns = now;
-	printf("erhai-boot-guard: reboot(2) began at %llu ms (%s): if it has not ended in %u s the armed guard ends it\n",
+	printf("zhiyu-boot-guard: reboot(2) began at %llu ms (%s): if it has not ended in %u s the armed guard ends it\n",
 	    sm8750_reboot_ns / NSEC_PER_MSEC, sm8750_reboot_halt ? "power-off" : "restart", sm8750_reboot_grace_s);
 }
 
@@ -2054,10 +2054,10 @@ sm8750_guard_tick(thread_call_param_t p0 __unused, thread_call_param_t p1 __unus
 	const uint64_t mark = console_pstore_mark();
 	if (sm8750_reboot_ns != 0 && !sm8750_guard_silent && now - sm8750_reboot_ns > (uint64_t)sm8750_reboot_grace_s * NSEC_PER_SEC) {
 		sm8750_guard_silent = true;
-		printf("erhai-boot-guard: reboot(2) began %llu s ago and has not ended: PSCI %s now; no more pings\n",
+		printf("zhiyu-boot-guard: reboot(2) began %llu s ago and has not ended: PSCI %s now; no more pings\n",
 		    (now - sm8750_reboot_ns) / NSEC_PER_SEC, sm8750_reboot_halt ? "SYSTEM_OFF" : "SYSTEM_RESET");
-		erhai_reset_cause_set(ERHAI_RESET_GUARD_HALT);
-		erhai_reset_console_keep(mark);
+		zhiyu_reset_cause_set(ZHIYU_RESET_GUARD_HALT);
+		zhiyu_reset_console_keep(mark);
 		delay(200000);
 		(void)sm8750_psci_call(sm8750_reboot_halt ? SM8750_PSCI_SYSTEM_OFF : SM8750_PSCI_SYSTEM_RESET);
 		return;   /* still here: the watchdog bites within 32 s */
@@ -2067,15 +2067,15 @@ sm8750_guard_tick(thread_call_param_t p0 __unused, thread_call_param_t p1 __unus
 		if (stuck >= 0) {
 			sm8750_guard_stuck = stuck;
 			sm8750_guard_silent = true;
-			printf("erhai-boot-guard: CPU %d took no interrupt across %u ticks (a nop IPI each): hung; no more pings, PSCI reset "
+			printf("zhiyu-boot-guard: CPU %d took no interrupt across %u ticks (a nop IPI each): hung; no more pings, PSCI reset "
 			    "into %s\n", stuck, SM8750_GUARD_QUIET_TICKS, into);
 			uint32_t quiet = 0;
 			for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
 				quiet |= sm8750_guard_quiet[cpu] >= SM8750_GUARD_QUIET_TICKS ? 1u << cpu : 0;
 			}
-			sm8750_stuck_dump("erhai-boot-guard", quiet, false);
-			erhai_reset_cause_set(ERHAI_RESET_GUARD_CPU);
-			erhai_reset_console_keep(mark);
+			sm8750_stuck_dump("zhiyu-boot-guard", quiet, false);
+			zhiyu_reset_cause_set(ZHIYU_RESET_GUARD_CPU);
+			zhiyu_reset_console_keep(mark);
 			delay(200000);
 			sm8750_psci_reset();
 			return;   /* still here: no more pings, the watchdog bites within 32 s */
@@ -2090,11 +2090,11 @@ sm8750_guard_tick(thread_call_param_t p0 __unused, thread_call_param_t p1 __unus
 		sm8750_guard_decided_ns = now;
 		sm8750_guard_state = SM8750_GUARD_FAILED;
 		sm8750_guard_silent = true;
-		printf("erhai-boot-guard: not healthy after %u s (no exec of %s yet): PSCI reset into %s\n", sm8750_guard_secs,
+		printf("zhiyu-boot-guard: not healthy after %u s (no exec of %s yet): PSCI reset into %s\n", sm8750_guard_secs,
 		    sm8750_guard_exec_name, into);
 		sm8750_guard_log();
-		erhai_reset_cause_set(ERHAI_RESET_GUARD);
-		erhai_reset_console_keep(mark);
+		zhiyu_reset_cause_set(ZHIYU_RESET_GUARD);
+		zhiyu_reset_console_keep(mark);
 		delay(200000);
 		sm8750_psci_reset();
 		return;   /* still here: no more pings, the watchdog bites within 32 s */
@@ -2110,7 +2110,7 @@ sm8750_guard_tick(thread_call_param_t p0 __unused, thread_call_param_t p1 __unus
 	thread_call_enter_delayed(sm8750_guard_call, mach_absolute_time() + delta);
 }
 
-/* erhai-boot-guard-test=hang-at=N: what a hang is to the watchdog, on every CPU (cpu_broadcast_xcall, this one too). */
+/* zhiyu-boot-guard-test=hang-at=N: what a hang is to the watchdog, on every CPU (cpu_broadcast_xcall, this one too). */
 __attribute__((noreturn))
 static void
 sm8750_guard_spin(void *arg __unused)
@@ -2125,11 +2125,11 @@ static void
 sm8750_guard_hang(thread_call_param_t p0 __unused, thread_call_param_t p1 __unused)
 {
 	if (!sm8750_watchdog_enabled()) {
-		printf("erhai-boot-guard: test: the watchdog is off, so no CPU is stopped (nothing would reset the tablet)\n");
+		printf("zhiyu-boot-guard: test: the watchdog is off, so no CPU is stopped (nothing would reset the tablet)\n");
 		return;
 	}
 	sm8750_guard_silent = true;
-	printf("erhai-boot-guard: test: every CPU stops now with interrupts masked (erhai-boot-guard-test=hang-at=%u): the watchdog "
+	printf("zhiyu-boot-guard: test: every CPU stops now with interrupts masked (zhiyu-boot-guard-test=hang-at=%u): the watchdog "
 	    "resets into %s within 32 s\n", sm8750_guard_hang_at, sm8750_guard_reason == 2 ? "ABL fastboot" : "the installed system");
 	delay(300000);
 	(void)cpu_broadcast_xcall(&sm8750_guard_spin_sync, TRUE, sm8750_guard_spin, &sm8750_guard_spin_sync);
@@ -2137,62 +2137,62 @@ sm8750_guard_hang(thread_call_param_t p0 __unused, thread_call_param_t p1 __unus
 }
 
 static void
-erhai_boot_guard_init(void)
+zhiyu_boot_guard_init(void)
 {
 	uint32_t secs = 0, ping = 1, cpus = 1, reset_after = 0;
 	PE_parse_boot_argn("sm8750-reboot-grace", &sm8750_reboot_grace_s, sizeof(sm8750_reboot_grace_s));
-	if (!PE_parse_boot_argn("erhai-boot-guard", &secs, sizeof(secs)) || secs == 0) {
+	if (!PE_parse_boot_argn("zhiyu-boot-guard", &secs, sizeof(secs)) || secs == 0) {
 		return;
 	}
 	sm8750_guard_secs = secs;
-	if (PE_parse_boot_argn("erhai-reset-after", &reset_after, sizeof(reset_after)) && reset_after != 0) {
+	if (PE_parse_boot_argn("zhiyu-reset-after", &reset_after, sizeof(reset_after)) && reset_after != 0) {
 		sm8750_guard_state = SM8750_GUARD_DEFERRED;
 		sm8750_guard_reset_after = reset_after;
-		printf("erhai-boot-guard: erhai-reset-after=%u owns the watchdog and the restart reason: the guard stays off\n", reset_after);
+		printf("zhiyu-boot-guard: zhiyu-reset-after=%u owns the watchdog and the restart reason: the guard stays off\n", reset_after);
 		return;
 	}
 	if (ml_psci_conduit != ML_PSCI_CONDUIT_SMC) {
 		sm8750_guard_state = SM8750_GUARD_NOT_NATIVE;
-		printf("erhai-boot-guard: PSCI is not through SMC (ADT /psci): native only, the guard stays off\n");
+		printf("zhiyu-boot-guard: PSCI is not through SMC (ADT /psci): native only, the guard stays off\n");
 		return;
 	}
-	PE_parse_boot_argn("erhai-boot-guard-ping", &ping, sizeof(ping));
-	PE_parse_boot_argn("erhai-boot-guard-cpus", &cpus, sizeof(cpus));
+	PE_parse_boot_argn("zhiyu-boot-guard-ping", &ping, sizeof(ping));
+	PE_parse_boot_argn("zhiyu-boot-guard-cpus", &cpus, sizeof(cpus));
 	sm8750_guard_ping = ping != 0;
 	sm8750_guard_cpus = cpus != 0;
 	char name[SM8750_GUARD_COMLEN + 1] = "";
-	if (PE_parse_boot_arg_str("erhai-boot-guard-exec", name, (int)sizeof(name))) {
+	if (PE_parse_boot_arg_str("zhiyu-boot-guard-exec", name, (int)sizeof(name))) {
 		strlcpy(sm8750_guard_exec_name, name, sizeof(sm8750_guard_exec_name));
 	}
 	char to[16] = "";
-	PE_parse_boot_arg_str("erhai-reset-to", to, (int)sizeof(to));
+	PE_parse_boot_arg_str("zhiyu-reset-to", to, (int)sizeof(to));
 	sm8750_guard_keep_reason = strcmp(to, "bootloader") == 0;
 	/* A one-time OS selector already provides the fallback to the installed OS. */
 	const uint8_t initial_reason = strcmp(to, "normal") == 0 ? 0 : 2;
 	char test[32] = "";
-	if (PE_parse_boot_arg_str("erhai-boot-guard-test", test, (int)sizeof(test)) &&
+	if (PE_parse_boot_arg_str("zhiyu-boot-guard-test", test, (int)sizeof(test)) &&
 	    sm8750_guard_parse_test(test, &sm8750_guard_hang_at) != 0) {
-		printf("erhai-boot-guard: erhai-boot-guard-test=%s is not hang-at=N (N 1..86400 s): no test\n", test);
+		printf("zhiyu-boot-guard: zhiyu-boot-guard-test=%s is not hang-at=N (N 1..86400 s): no test\n", test);
 	}
-	int err = sm8750_set_restart_reason(initial_reason, "erhai-boot-guard");
+	int err = sm8750_set_restart_reason(initial_reason, "zhiyu-boot-guard");
 	sm8750_guard_reason_err = err;
 	if (err == 0) {
 		sm8750_guard_reason = initial_reason;
 	} else {
-		printf("erhai-boot-guard: the restart reason write failed (%d): a hang in the boot restarts the installed system\n", err);
+		printf("zhiyu-boot-guard: the restart reason write failed (%d): a hang in the boot restarts the installed system\n", err);
 	}
 	const bool wdt = sm8750_watchdog_hold(SM8750_WDT_GUARD);
 	sm8750_guard_call = thread_call_allocate_with_options(sm8750_guard_tick, NULL, THREAD_CALL_PRIORITY_KERNEL_HIGH,
 	    THREAD_CALL_OPTIONS_ONCE);
 	sm8750_guard_need_exec = !sm8750_guard_exec_none(sm8750_guard_exec_name);
 	sm8750_guard_state = SM8750_GUARD_ARMED;
-	printf("erhai-boot-guard: armed: restart reason %s until healthy, Gunyah watchdog %s, CPU check %s; health at %u s: %s%s, "
+	printf("zhiyu-boot-guard: armed: restart reason %s until healthy, Gunyah watchdog %s, CPU check %s; health at %u s: %s%s, "
 	    "else a PSCI reset into %s\n", sm8750_guard_reason_name(sm8750_guard_reason),
 	    wdt ? (sm8750_guard_ping ? "armed (32 s bite), pinged every 10 s" : "armed (32 s bite)") : "not available",
 	    sm8750_guard_cpus ? "on" : "off", secs, sm8750_guard_need_exec ? "the exec of " : "the uptime alone",
 	    sm8750_guard_need_exec ? sm8750_guard_exec_name : "", sm8750_guard_reason_name(sm8750_guard_reason));
 	if (wdt && !sm8750_guard_ping) {
-		printf("erhai-boot-guard: test: no pings (erhai-boot-guard-ping=0): the watchdog bites about 32 s from now, into %s\n",
+		printf("zhiyu-boot-guard: test: no pings (zhiyu-boot-guard-ping=0): the watchdog bites about 32 s from now, into %s\n",
 		    sm8750_guard_reason == 2 ? "ABL fastboot" : "the installed system");
 	}
 	if (sm8750_guard_hang_at != 0) {
@@ -2201,12 +2201,12 @@ erhai_boot_guard_init(void)
 		uint64_t now = sm8750_guard_uptime_ns(), when = (uint64_t)sm8750_guard_hang_at * NSEC_PER_SEC, delta;
 		nanoseconds_to_absolutetime(when > now ? when - now : 0, &delta);
 		thread_call_enter_delayed(sm8750_guard_test_call, mach_absolute_time() + delta);
-		printf("erhai-boot-guard: test: every CPU stops at %u s (erhai-boot-guard-test), %s the health decision\n",
+		printf("zhiyu-boot-guard: test: every CPU stops at %u s (zhiyu-boot-guard-test), %s the health decision\n",
 		    sm8750_guard_hang_at, sm8750_guard_hang_at < secs ? "before" : "after");
 	}
 	sm8750_guard_tick(NULL, NULL);
 }
-STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, erhai_boot_guard_init);
+STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, zhiyu_boot_guard_init);
 
 /*
  * k27 0060: sm8750-rtc=1: the calendar starts from the PMIC RTC (UniXNU-piano docs/drivers/rtc.md). XNU sets the calendar once,
@@ -2418,13 +2418,13 @@ sm8750_rtc_set_calendar(clock_sec_t secs)
 #endif /* defined(XNU_VM_GUEST) */
 
 /*
- * k27 0068: erhai-halt-trace=1. Markers on the halt/restart path ("erhai-halt: ..." on the console, so the pstore mailbox keeps
+ * k27 0068: zhiyu-halt-trace=1. Markers on the halt/restart path ("zhiyu-halt: ..." on the console, so the pstore mailbox keeps
  * them): PEHaltRestart's entry and exit, each phase of IOPMrootDomain::handlePlatformHaltRestart, every priority client and
  * halt/restart platform action with its return, the IOPM quiesce request and every request that blocks it (attach and retire),
  * the platform's haltRestart, here the PSCI call and its result if it returns; at the 30 s timeout the phase that did not end.
  * Off by default: nothing changes.
  */
-TUNABLE(uint32_t, erhai_halt_trace, "erhai-halt-trace", 0);
+TUNABLE(uint32_t, zhiyu_halt_trace, "zhiyu-halt-trace", 0);
 
 __attribute__((noreturn))
 void
@@ -2445,8 +2445,8 @@ halt_all_cpus(boolean_t reboot)
 	 * SMC, which Gunyah does not route to PSCI. Natively (the HLOS at EL1) it is "smc", the firmware's PSCI.
 	 */
 	{
-		if (erhai_halt_trace) {
-			printf("erhai-halt: PSCI %s (0x%x) through %s\n", reboot ? "SYSTEM_RESET" : "SYSTEM_OFF", reboot ? 0x84000009U : 0x84000008U,
+		if (zhiyu_halt_trace) {
+			printf("zhiyu-halt: PSCI %s (0x%x) through %s\n", reboot ? "SYSTEM_RESET" : "SYSTEM_OFF", reboot ? 0x84000009U : 0x84000008U,
 			    ml_psci_conduit == ML_PSCI_CONDUIT_SMC ? "smc" : "hvc");
 			__builtin_arm_dsb(0xf);
 		}
@@ -2456,8 +2456,8 @@ halt_all_cpus(boolean_t reboot)
 		} else {
 			__asm__ volatile ("hvc #0" : "+r"(x0) : : "x1", "x2", "x3", "memory");
 		}
-		if (erhai_halt_trace) {
-			printf("erhai-halt: PSCI %s returned %d\n", reboot ? "SYSTEM_RESET" : "SYSTEM_OFF", (int32_t)x0);
+		if (zhiyu_halt_trace) {
+			printf("zhiyu-halt: PSCI %s returned %d\n", reboot ? "SYSTEM_RESET" : "SYSTEM_OFF", (int32_t)x0);
 			__builtin_arm_dsb(0xf);
 		}
 	}

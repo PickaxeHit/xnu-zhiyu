@@ -869,7 +869,7 @@ static void
 console_prepare_boot_framebuffer(void)
 {
 	uint32_t enabled = 0;
-	if (!PE_parse_boot_argn("erhai-fbdump", &enabled, sizeof(enabled)) || enabled != 1) {
+	if (!PE_parse_boot_argn("zhiyu-fbdump", &enabled, sizeof(enabled)) || enabled != 1) {
 		return;
 	}
 	const Boot_Video *v = &((const boot_args *)PE_state.bootArgs)->Video;

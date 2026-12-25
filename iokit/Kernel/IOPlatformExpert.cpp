@@ -869,10 +869,10 @@ getCStringForObject(OSObject *inObj, char *outStr, size_t outStrLen)
 }
 
 
-/* k27 0068: erhai-halt-trace=1 (osfmk/arm64/machine_routines.c): markers on the halt/restart path, to the console */
-extern "C" uint32_t erhai_halt_trace;
+/* k27 0068: zhiyu-halt-trace=1 (osfmk/arm64/machine_routines.c): markers on the halt/restart path, to the console */
+extern "C" uint32_t zhiyu_halt_trace;
 static inline uint64_t
-erhai_halt_ms(void)
+zhiyu_halt_ms(void)
 {
 	uint64_t ns = 0;
 	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
@@ -896,10 +896,10 @@ IOShutdownNotificationsTimedOut(
 	thread_call_param_t p1)
 {
 #if !defined(__x86_64__)
-	/* k27 0068: with erhai-halt-trace=1 the phase that did not end (IOPMrootDomain's own log, as x86 panics) */
-	if (erhai_halt_trace) {
+	/* k27 0068: with zhiyu-halt-trace=1 the phase that did not end (IOPMrootDomain's own log, as x86 panics) */
+	if (zhiyu_halt_trace) {
 		IOPMrootDomain *pmRootDomain = IOService::getPMRootDomain();
-		printf("erhai-halt: timed out after %u s at t=%llu ms\n", (uint32_t)(uintptr_t)p1, erhai_halt_ms());
+		printf("zhiyu-halt: timed out after %u s at t=%llu ms\n", (uint32_t)(uintptr_t)p1, zhiyu_halt_ms());
 		if (pmRootDomain) {
 			pmRootDomain->panicWithShutdownLog((uint32_t)(uintptr_t)p1 * 1000);
 		}
@@ -1081,14 +1081,14 @@ PEHaltRestartInternal(unsigned int type, uint32_t details)
 			thread_call_enter1_delayed( shutdown_hang, (thread_call_param_t)(uintptr_t)timeout, deadline );
 		}
 
-		uint64_t erhai_halt_start = erhai_halt_ms();
-		if (erhai_halt_trace) {
-			printf("erhai-halt: PEHaltRestart type %u at t=%llu ms (timeout %u s): handlePlatformHaltRestart ->\n", type,
-			    erhai_halt_start, timeout);
+		uint64_t zhiyu_halt_start = zhiyu_halt_ms();
+		if (zhiyu_halt_trace) {
+			printf("zhiyu-halt: PEHaltRestart type %u at t=%llu ms (timeout %u s): handlePlatformHaltRestart ->\n", type,
+			    zhiyu_halt_start, timeout);
 		}
 		pmRootDomain->handlePlatformHaltRestart(type);
-		if (erhai_halt_trace) {
-			printf("erhai-halt: handlePlatformHaltRestart returned after %llu ms\n", erhai_halt_ms() - erhai_halt_start);
+		if (zhiyu_halt_trace) {
+			printf("zhiyu-halt: handlePlatformHaltRestart returned after %llu ms\n", zhiyu_halt_ms() - zhiyu_halt_start);
 		}
 		/* This notification should have few clients who all do
 		 *  their work synchronously.
@@ -1144,11 +1144,11 @@ skip_to_haltRestart:
 	if (gIOPlatform) {
 		// note that this will not necessarily halt or restart the system...
 		// Implementors of this function will check the type and take action accordingly
-		if (erhai_halt_trace && (type == kPEHaltCPU || type == kPERestartCPU || type == kPEUPSDelayHaltCPU)) {
-			printf("erhai-halt: %s::haltRestart(%u) -> (PE_halt_restart %s) at t=%llu ms\n", gIOPlatform->getMetaClass()->getClassName(),
-			    type, PE_halt_restart ? "set" : "NULL", erhai_halt_ms());
+		if (zhiyu_halt_trace && (type == kPEHaltCPU || type == kPERestartCPU || type == kPEUPSDelayHaltCPU)) {
+			printf("zhiyu-halt: %s::haltRestart(%u) -> (PE_halt_restart %s) at t=%llu ms\n", gIOPlatform->getMetaClass()->getClassName(),
+			    type, PE_halt_restart ? "set" : "NULL", zhiyu_halt_ms());
 			int sm8750_ret = gIOPlatform->haltRestart(type);
-			printf("erhai-halt: haltRestart returned %d at t=%llu ms\n", sm8750_ret, erhai_halt_ms());
+			printf("zhiyu-halt: haltRestart returned %d at t=%llu ms\n", sm8750_ret, zhiyu_halt_ms());
 			return sm8750_ret;
 		}
 		return gIOPlatform->haltRestart(type);

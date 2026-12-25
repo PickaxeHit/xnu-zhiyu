@@ -479,7 +479,7 @@ PE_init_platform(boolean_t vm_initialized, void *args)
 		 * can be used..
 		 */
 		SecureDTInit(PE_state.deviceTreeHead, PE_state.deviceTreeSize);
-		/* k27 0066: /chosen/erhai-boot-args appended to the boot-args before anything else reads them */
+		/* k27 0066: /chosen/zhiyu-boot-args appended to the boot-args before anything else reads them */
 		extern void PE_boot_args_extend(void);
 		PE_boot_args_extend();
 		pe_identify_machine(boot_args_ptr);

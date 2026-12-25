@@ -8,20 +8,20 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include "erhai_halt_policy.h"
+#include "zhiyu_halt_policy.h"
 
 enum sm8750_orderly_action {
 	SM8750_ORDERLY_NONE = 0,         /* guard is not armed */
 	SM8750_ORDERLY_NORMAL,           /* restore restart reason to normal (0) */
 	SM8750_ORDERLY_ALREADY_NORMAL,   /* restart reason is already normal (0) */
 	SM8750_ORDERLY_PANIC,            /* RB_PANIC: keep current restart reason */
-	SM8750_ORDERLY_KEEP,             /* erhai-reset-to=bootloader keeps bootloader */
+	SM8750_ORDERLY_KEEP,             /* zhiyu-reset-to=bootloader keeps bootloader */
 	SM8750_ORDERLY_NO_MILESTONE,     /* milestone exec not seen yet */
 };
 
 /*
  * Decide whether an orderly reboot(2) under an armed boot guard should restore
- * the PMIC restart reason to normal (0). If erhai-reset-to=normal already set
+ * the PMIC restart reason to normal (0). If zhiyu-reset-to=normal already set
  * current_reason == 0 at boot, no extra SPMI write is needed.
  */
 static inline enum sm8750_orderly_action
