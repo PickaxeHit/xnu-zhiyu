@@ -930,17 +930,19 @@ out_unmap:
 }
 
 /*
- * The slices Linux activates at probe (llcc-qcom.c sm8750_data, activate_on_init) that something here uses. Until a slice is
- * active its traffic goes to the DRAM uncached, and nothing before the kernel activates one.
+ * The slices of llcc-qcom.c sm8750_data that something here uses: those Linux activates at probe, and the GPU's two. Until a
+ * slice is active its traffic goes to the DRAM uncached, and nothing before the kernel activates one.
  */
 static const struct {
 	const char *name;
 	uint32_t id, kib;
-	bool fixed, write_scid;
+	bool fixed, write_scid, write_cacheable;
 } sm8750_llcc_slices[] = {
-	{ "CPUSS", 1, 5120, false, true },
-	{ "MMUHWT", 18, 768, true, false },
-	{ "WRCACHE", 31, 512, true, false },
+	{ "CPUSS", 1, 5120, .write_scid = true },
+	{ "GPU", 9, 5632, .fixed = true, .write_scid = true, .write_cacheable = true },
+	{ "GPUHTW", 11, 512, .fixed = true },
+	{ "MMUHWT", 18, 768, .fixed = true },
+	{ "WRCACHE", 31, 512, .fixed = true },
 };
 
 static void
@@ -966,6 +968,9 @@ sm8750_llcc_activate(void)
 		attr[5] = sm8750_llcc_slices[i].kib * 1024u / banks / 64u;
 		if (sm8750_llcc_slices[i].write_scid) {
 			any[0x42080u / 4u] |= 1u << id;
+		}
+		if (sm8750_llcc_slices[i].write_cacheable) {
+			any[0x42088u / 4u] |= 1u << id;
 		}
 		__builtin_arm_dsb(DSB_SY);
 		control[0] = 1u << 1 | 1u << 0;                                 /* activate, trigger */
