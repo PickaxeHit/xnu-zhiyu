@@ -538,9 +538,6 @@ static bool console_pstore_wanted = true;
 static bool console_pstore_busy;
 static uint64_t console_pstore_total;         /* bytes appended since boot: console_pstore_mark */
 static volatile uint32_t *console_pstore_reader;        /* the wake-up word of a thread that follows the ring */
-#if __arm64__
-static volatile const uint32_t *panel_reset_regs;
-#endif
 
 static void
 console_pstore_append(const char *str, uint32_t len)
@@ -622,21 +619,6 @@ pstore_reverse(volatile uint8_t *data, uint32_t len)
 	}
 }
 
-#if __arm64__
-static void
-console_report_panel_reset(const char *phase)
-{
-	if (panel_reset_regs != NULL) {
-		char line[96];
-		const uint32_t ctl = panel_reset_regs[0];
-		const uint32_t io = panel_reset_regs[1];
-		int len = snprintf(line, sizeof(line),
-		    "\nXNU panel RESET_N GPIO98 %s ctl=%08x io=%08x\n", phase, ctl, io);
-		console_pstore_put(line, len);
-	}
-}
-#endif
-
 /*
  * The pstore console ring's bytes the panic flow keeps across the reset (osfmk/arm64/machine_routines.c), since the boot chain
  * rewrites this ring from its start at every boot. console_pstore_mark names the point the panic began; console_pstore_copy_since
@@ -708,14 +690,6 @@ console_pstore_init(void)
 	}
 	console_pstore = buf;
 	console_pstore_append((const char *)console_pstore_early, console_pstore_early_len);
-#if __arm64__
-	uint64_t panel_reg = 0;
-	if (PE_parse_boot_argn("erhai-panel-reset-reg", &panel_reg, sizeof(panel_reg)) && panel_reg != 0) {
-		panel_reset_regs = (volatile const uint32_t *)io_map(panel_reg, 2 * sizeof(uint32_t),
-		    VM_WIMG_IO, VM_PROT_READ, false);
-		console_report_panel_reset("early");
-	}
-#endif
 }
 
 #if __arm64__
@@ -940,7 +914,6 @@ console_dump_boot_framebuffer(void)
 	if (gray == NULL) {
 		return;
 	}
-	console_report_panel_reset("before-fbdump");
 	if (fbdump_mailbox != NULL) {
 		static const unsigned dimensions[] = { 1024, 512, 256, 160 };
 		const Boot_Video *v = &((const boot_args *)PE_state.bootArgs)->Video;
