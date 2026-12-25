@@ -1526,9 +1526,7 @@ sm8750_cpuidle_init(void)
 		return;
 	}
 	sm8750_pm_probe();
-	if (probe != 0 || level >= 3) {
-		(void)sm8750_llcc_island_ok();
-	}
+	(void)sm8750_llcc_island_ok();
 	sm8750_llcc_live_init();   /* k27 0064 */
 	if (level == 0) {
 		return;
